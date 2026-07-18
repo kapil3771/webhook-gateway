@@ -1,0 +1,59 @@
+package gateway.event;
+
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.charset.StandardCharsets;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+class EventControllerTest {
+    private final IngestService ingest = mock(IngestService.class);
+    private final MockMvc mvc = MockMvcBuilders
+            .standaloneSetup(new EventController(ingest, new ObjectMapper())).build();
+
+    @Test
+    void acceptsExactBytesAtLimit() throws Exception {
+        byte[] body = (" ".repeat(EventController.MAX_PAYLOAD_BYTES - 4) + "null")
+                .getBytes(StandardCharsets.UTF_8);
+        UUID eventId = UUID.randomUUID();
+        when(ingest.accept(EventController.LOCAL_TENANT_ID, body)).thenReturn(eventId);
+
+        mvc.perform(post("/v1/events").contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.id").value(eventId.toString()));
+    }
+
+    @Test
+    void rejectsOversizeBeforeIngest() throws Exception {
+        mvc.perform(post("/v1/events").contentType(MediaType.APPLICATION_JSON)
+                        .content(new byte[EventController.MAX_PAYLOAD_BYTES + 1]))
+                .andExpect(status().isPayloadTooLarge());
+
+        verifyNoInteractions(ingest);
+    }
+
+    @Test
+    void rejectsEmptyBodyMalformedJsonTrailingJsonAndInvalidUtf8() throws Exception {
+        byte[][] invalid = {
+            new byte[0],
+            "{".getBytes(StandardCharsets.UTF_8),
+            "{} {}".getBytes(StandardCharsets.UTF_8),
+            {'"', (byte) 0xc3, '"'}
+        };
+        for (byte[] body : invalid) {
+            mvc.perform(post("/v1/events").contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isBadRequest());
+        }
+
+        verifyNoInteractions(ingest);
+    }
+}
