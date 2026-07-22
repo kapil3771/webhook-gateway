@@ -1,0 +1,110 @@
+package gateway.delivery;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+
+@Testcontainers
+@SpringBootTest(properties = {
+    "spring.security.user.password=unused-test-only",
+    "spring.datasource.hikari.connection-init-sql=SET lock_timeout TO '2s'"
+})
+class DeliveryClaimTest {
+    @Container
+    static final PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17");
+    private static final UUID TENANT = UUID.fromString("00000000-0000-0000-0000-000000000001");
+
+    @Autowired
+    DeliveryClaimService claims;
+
+    @Autowired
+    JdbcTemplate jdbc;
+
+    @DynamicPropertySource
+    static void database(DynamicPropertyRegistry properties) {
+        properties.add("spring.datasource.url", postgres::getJdbcUrl);
+        properties.add("spring.datasource.username", postgres::getUsername);
+        properties.add("spring.datasource.password", postgres::getPassword);
+    }
+
+    @BeforeEach
+    void resetRows() {
+        jdbc.execute("TRUNCATE delivery_attempts, deliveries, events, endpoints");
+    }
+
+    @Test
+    void skipsLockedOldestJobAndRecordsTheClaim() throws Exception {
+        UUID oldest = pendingDelivery(60);
+        UUID next = pendingDelivery(30);
+
+        try (var connection = jdbc.getDataSource().getConnection()) {
+            connection.setAutoCommit(false);
+            try (var lock = connection.prepareStatement("SELECT id FROM deliveries WHERE id = ? FOR UPDATE")) {
+                lock.setObject(1, oldest);
+                lock.executeQuery().close();
+
+                var claimed = claims.claimNext().orElseThrow();
+                assertThat(claimed.deliveryId()).isEqualTo(next);
+                assertThat(jdbc.queryForObject("""
+                        SELECT lease_token FROM deliveries WHERE id = ? AND state = 'delivering'
+                            AND attempt_count = 1 AND next_attempt_at IS NULL AND lease_until > now()
+                        """, UUID.class, next)).isEqualTo(claimed.leaseToken());
+                assertThat(jdbc.queryForList("SELECT attempt_no FROM delivery_attempts WHERE delivery_id = ?",
+                        Integer.class, next)).containsExactly(1);
+            } finally {
+                connection.rollback();
+            }
+        }
+        assertThat(claims.claimNext().orElseThrow().deliveryId()).isEqualTo(oldest);
+        assertThat(claims.claimNext()).isEmpty();
+    }
+
+    @Test
+    void rollsBackClaimWhenAttemptInsertFails() {
+        UUID delivery = pendingDelivery(30);
+        jdbc.execute("""
+                ALTER TABLE delivery_attempts ADD CONSTRAINT reject_attempt_for_test CHECK (false)
+                """);
+        try {
+            assertThatThrownBy(claims::claimNext).isInstanceOf(DataIntegrityViolationException.class);
+        } finally {
+            jdbc.execute("ALTER TABLE delivery_attempts DROP CONSTRAINT reject_attempt_for_test");
+        }
+
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM deliveries WHERE id = ? AND state = 'pending'
+                    AND attempt_count = 0 AND lease_token IS NULL AND lease_until IS NULL
+                    AND next_attempt_at IS NOT NULL
+                """, Long.class, delivery)).isEqualTo(1L);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM delivery_attempts", Long.class)).isZero();
+    }
+
+    private UUID pendingDelivery(int secondsOverdue) {
+        UUID event = UUID.randomUUID();
+        UUID endpoint = UUID.randomUUID();
+        UUID delivery = UUID.randomUUID();
+        jdbc.update("INSERT INTO events (id, tenant_id, payload) VALUES (?, ?, ?)",
+                event, TENANT, new byte[]{'1'});
+        jdbc.update("""
+                INSERT INTO endpoints (id, tenant_id, url, signing_key_ref)
+                VALUES (?, ?, 'https://example.com/hook', 'TEST_KEY_REF')
+                """, endpoint, TENANT);
+        jdbc.update("""
+                INSERT INTO deliveries (id, tenant_id, event_id, endpoint_id, next_attempt_at)
+                VALUES (?, ?, ?, ?, now() - ? * interval '1 second')
+                """, delivery, TENANT, event, endpoint, secondsOverdue);
+        return delivery;
+    }
+}
