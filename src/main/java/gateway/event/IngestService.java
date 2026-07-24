@@ -1,9 +1,9 @@
 package gateway.event;
 
+import java.util.List;
 import java.util.UUID;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-import org.springframework.web.server.ResponseStatusException;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class IngestService {
@@ -13,8 +13,15 @@ public class IngestService {
         this.repository = repository;
     }
 
+    @Transactional
     public UUID accept(UUID tenantId, byte[] payload) {
-        // Student exercise: implement atomic event storage and delivery enqueue.
-        throw new ResponseStatusException(HttpStatus.NOT_IMPLEMENTED, "Ingest transaction is pending");
+        UUID eventId = UUID.randomUUID();
+        repository.insertEvent(eventId, tenantId, payload);
+
+        List<UUID> endpointIds = repository.findEnabledEndpoints(tenantId);
+        for (UUID endpointId : endpointIds) {
+            repository.insertPendingDelivery(UUID.randomUUID(), tenantId, eventId, endpointId);
+        }
+        return eventId;
     }
 }
