@@ -30,6 +30,9 @@ class DeliveryClaimTest {
     DeliveryClaimService claims;
 
     @Autowired
+    DeliveryResultService results;
+
+    @Autowired
     JdbcTemplate jdbc;
 
     @DynamicPropertySource
@@ -89,6 +92,86 @@ class DeliveryClaimTest {
                     AND next_attempt_at IS NOT NULL
                 """, Long.class, delivery)).isEqualTo(1L);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM delivery_attempts", Long.class)).isZero();
+    }
+
+    @Test
+    void recordsSuccessOnlyForTheCurrentLease() {
+        UUID id = pendingDelivery(30);
+        ClaimedDelivery claim = claims.claimNext().orElseThrow();
+
+        assertThat(results.markSucceeded(new ClaimedDelivery(id, UUID.randomUUID()), 204)).isFalse();
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM delivery_attempts
+                WHERE delivery_id = ? AND finished_at IS NULL AND outcome IS NULL
+                """, Long.class, id)).isEqualTo(1L);
+
+        assertThat(results.markSucceeded(claim, 204)).isTrue();
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM deliveries
+                WHERE id = ? AND state = 'succeeded' AND lease_token IS NULL AND lease_until IS NULL
+                """, Long.class, id)).isEqualTo(1L);
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM delivery_attempts
+                WHERE delivery_id = ? AND attempt_no = 1
+                    AND finished_at IS NOT NULL AND outcome = 'succeeded' AND http_status = 204
+                """, Long.class, id)).isEqualTo(1L);
+        assertThat(results.markSucceeded(claim, 200)).isFalse();
+    }
+
+    @Test
+    void rejectsNonSuccessStatusWithoutClosingTheClaim() {
+        UUID id = pendingDelivery(30);
+        ClaimedDelivery claim = claims.claimNext().orElseThrow();
+
+        for (int status : new int[]{199, 300, 500}) {
+            assertThatThrownBy(() -> results.markSucceeded(claim, status))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+
+        assertThat(jdbc.queryForObject("""
+                SELECT lease_token FROM deliveries WHERE id = ? AND state = 'delivering'
+                """, UUID.class, id)).isEqualTo(claim.leaseToken());
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM delivery_attempts
+                WHERE delivery_id = ? AND finished_at IS NULL AND http_status IS NULL
+                """, Long.class, id)).isEqualTo(1L);
+    }
+
+    @Test
+    void rejectsAnExpiredLease() {
+        UUID id = pendingDelivery(30);
+        ClaimedDelivery claim = claims.claimNext().orElseThrow();
+        jdbc.update("UPDATE deliveries SET lease_until = now() - interval '1 second' WHERE id = ?", id);
+
+        assertThat(results.markSucceeded(claim, 204)).isFalse();
+        assertThat(jdbc.queryForObject("SELECT state FROM deliveries WHERE id = ?", String.class, id))
+                .isEqualTo("delivering");
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM delivery_attempts WHERE delivery_id = ? AND finished_at IS NULL
+                """, Long.class, id)).isEqualTo(1L);
+    }
+
+    @Test
+    void rollsBackSuccessWhenAttemptUpdateFails() {
+        UUID id = pendingDelivery(30);
+        ClaimedDelivery claim = claims.claimNext().orElseThrow();
+        jdbc.execute("""
+                ALTER TABLE delivery_attempts
+                ADD CONSTRAINT reject_finish_for_test CHECK (finished_at IS NULL)
+                """);
+        try {
+            assertThatThrownBy(() -> results.markSucceeded(claim, 204))
+                    .isInstanceOf(DataIntegrityViolationException.class);
+        } finally {
+            jdbc.execute("ALTER TABLE delivery_attempts DROP CONSTRAINT reject_finish_for_test");
+        }
+
+        assertThat(jdbc.queryForObject("""
+                SELECT lease_token FROM deliveries WHERE id = ? AND state = 'delivering'
+                """, UUID.class, id)).isEqualTo(claim.leaseToken());
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM delivery_attempts WHERE delivery_id = ? AND finished_at IS NULL
+                """, Long.class, id)).isEqualTo(1L);
     }
 
     private UUID pendingDelivery(int secondsOverdue) {
