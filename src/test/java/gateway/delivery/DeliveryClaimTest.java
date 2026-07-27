@@ -152,7 +152,7 @@ class DeliveryClaimTest {
     }
 
     @Test
-    void rollsBackSuccessWhenAttemptUpdateFails() {
+    void rollsBackResultsWhenAttemptUpdateFails() {
         UUID id = pendingDelivery(30);
         ClaimedDelivery claim = claims.claimNext().orElseThrow();
         jdbc.execute("""
@@ -162,8 +162,48 @@ class DeliveryClaimTest {
         try {
             assertThatThrownBy(() -> results.markSucceeded(claim, 204))
                     .isInstanceOf(DataIntegrityViolationException.class);
+            assertThatThrownBy(() -> results.markHttpFailure(claim, 503))
+                    .isInstanceOf(DataIntegrityViolationException.class);
         } finally {
             jdbc.execute("ALTER TABLE delivery_attempts DROP CONSTRAINT reject_finish_for_test");
+        }
+
+        assertThat(jdbc.queryForObject("""
+                SELECT lease_token FROM deliveries WHERE id = ? AND state = 'delivering'
+                """, UUID.class, id)).isEqualTo(claim.leaseToken());
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM delivery_attempts WHERE delivery_id = ? AND finished_at IS NULL
+                """, Long.class, id)).isEqualTo(1L);
+    }
+
+    @Test
+    void recordsHttpFailureOnlyForTheCurrentLease() {
+        UUID id = pendingDelivery(30);
+        ClaimedDelivery claim = claims.claimNext().orElseThrow();
+
+        assertThat(results.markHttpFailure(new ClaimedDelivery(id, UUID.randomUUID()), 503))
+                .isFalse();
+        assertThat(results.markHttpFailure(claim, 503)).isTrue();
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM deliveries
+                WHERE id = ? AND state = 'dead' AND last_error_code = 'http_non_2xx'
+                    AND lease_token IS NULL AND lease_until IS NULL
+                """, Long.class, id)).isEqualTo(1L);
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM delivery_attempts
+                WHERE delivery_id = ? AND attempt_no = 1 AND finished_at IS NOT NULL
+                    AND outcome = 'failed' AND http_status = 503 AND error_code = 'http_non_2xx'
+                """, Long.class, id)).isEqualTo(1L);
+    }
+
+    @Test
+    void rejectsInvalidFailureStatusesWithoutEndingTheDelivery() {
+        UUID id = pendingDelivery(30);
+        ClaimedDelivery claim = claims.claimNext().orElseThrow();
+
+        for (int status : new int[]{99, 200, 299, 600}) {
+            assertThatThrownBy(() -> results.markHttpFailure(claim, status))
+                    .isInstanceOf(IllegalArgumentException.class);
         }
 
         assertThat(jdbc.queryForObject("""
