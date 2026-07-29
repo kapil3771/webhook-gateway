@@ -33,7 +33,12 @@ public class DeliveryResultService {
         return finish(claim, httpStatus, "dead", "failed", "http_non_2xx");
     }
 
-    private boolean finish(ClaimedDelivery claim, int httpStatus, String state,
+    @Transactional
+    public boolean markBlocked(ClaimedDelivery claim) {
+        return finish(claim, null, "dead", "failed", "destination_blocked");
+    }
+
+    private boolean finish(ClaimedDelivery claim, Integer httpStatus, String state,
             String outcome, String errorCode) {
         List<Integer> attemptNos = jdbc.queryForList("""
                 UPDATE deliveries

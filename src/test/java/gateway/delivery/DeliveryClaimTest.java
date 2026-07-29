@@ -2,6 +2,14 @@ package gateway.delivery;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
+
+import java.net.SocketTimeoutException;
 
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
@@ -212,6 +220,47 @@ class DeliveryClaimTest {
         assertThat(jdbc.queryForObject("""
                 SELECT count(*) FROM delivery_attempts WHERE delivery_id = ? AND finished_at IS NULL
                 """, Long.class, id)).isEqualTo(1L);
+    }
+
+    @Test
+    void workerSendsTheSavedBytesAndRecordsTheResponse() throws Exception {
+        UUID id = pendingDelivery(30);
+        WebhookSender sender = mock(WebhookSender.class);
+        when(sender.send(id, "https://example.com/hook", new byte[]{'1'})).thenReturn(204);
+
+        new DeliveryWorker(claims, results, jdbc, sender).poll();
+
+        assertThat(jdbc.queryForObject("SELECT state FROM deliveries WHERE id = ?", String.class, id))
+                .isEqualTo("succeeded");
+    }
+
+    @Test
+    void workerLeavesATimedOutAttemptOpenForRecovery() throws Exception {
+        UUID id = pendingDelivery(30);
+        WebhookSender sender = mock(WebhookSender.class);
+        when(sender.send(eq(id), any(), any())).thenThrow(new SocketTimeoutException());
+
+        new DeliveryWorker(claims, results, jdbc, sender).poll();
+
+        assertThat(jdbc.queryForObject("SELECT state FROM deliveries WHERE id = ?", String.class, id))
+                .isEqualTo("delivering");
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM delivery_attempts WHERE delivery_id = ? AND finished_at IS NULL
+                """, Long.class, id)).isEqualTo(1L);
+    }
+
+    @Test
+    void workerClosesADisabledDestinationWithoutSending() {
+        UUID id = pendingDelivery(30);
+        jdbc.update("UPDATE endpoints SET enabled = false");
+        WebhookSender sender = mock(WebhookSender.class);
+
+        new DeliveryWorker(claims, results, jdbc, sender).poll();
+
+        verify(sender).busy();
+        verifyNoMoreInteractions(sender);
+        assertThat(jdbc.queryForObject("SELECT last_error_code FROM deliveries WHERE id = ?",
+                String.class, id)).isEqualTo("destination_blocked");
     }
 
     private UUID pendingDelivery(int secondsOverdue) {

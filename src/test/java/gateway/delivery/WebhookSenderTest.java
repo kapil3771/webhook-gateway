@@ -1,0 +1,51 @@
+package gateway.delivery;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.net.InetAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+import java.util.List;
+import java.util.UUID;
+import okio.Buffer;
+import org.junit.jupiter.api.Test;
+
+class WebhookSenderTest {
+    private static final String URL = "https://example.com/hook";
+    private static final UUID ID = UUID.fromString("00000000-0000-0000-0000-000000000001");
+    private final WebhookSender sender = new WebhookSender(URL,
+            Base64.getEncoder().encodeToString(new byte[32]));
+
+    @Test
+    void signsAndSendsTheExactOriginalBytes() throws Exception {
+        byte[] payload = " { \"x\": 1 } ".getBytes(StandardCharsets.UTF_8);
+        var request = sender.request(ID, URL, payload, 1700000000L);
+        var body = new Buffer();
+        request.body().writeTo(body);
+
+        assertThat(request.header("Webhook-Id")).isEqualTo(ID.toString());
+        assertThat(request.header("Webhook-Timestamp")).isEqualTo("1700000000");
+        assertThat(request.header("Webhook-Signature")).isEqualTo("v1,uEnF2JszqfsJKFEPJfT1zv9UG2Le9ftpyFeLqYLvi4A=");
+        assertThat(body.readByteArray()).containsExactly(payload);
+        assertThat(request.body().isOneShot()).isTrue();
+    }
+
+    @Test
+    void rejectsUnapprovedUrlsAndMixedDnsAnswers() throws Exception {
+        for (String destination : List.of("https://example.com/other", "https://127.0.0.1/hook",
+                "http://example.com/hook", "https://example.com:8443/hook")) {
+            assertThatThrownBy(() -> sender.request(ID, destination, new byte[0], 0))
+                    .isInstanceOf(WebhookSender.BlockedDestination.class);
+        }
+
+        InetAddress publicAddress = InetAddress.getByName("8.8.8.8");
+        assertThat(WebhookSender.checkedAddresses(List.of(publicAddress))).containsExactly(publicAddress);
+        for (String address : List.of("127.0.0.1", "10.0.0.1", "169.254.169.254",
+                "::1", "::ffff:127.0.0.1", "fd00::1", "2001:db8::1")) {
+            InetAddress blocked = InetAddress.getByName(address);
+            assertThatThrownBy(() -> WebhookSender.checkedAddresses(List.of(publicAddress, blocked)))
+                    .isInstanceOf(WebhookSender.BlockedDestination.class);
+        }
+    }
+}

@@ -65,6 +65,12 @@ M2 adds optional `Idempotency-Key` to `POST /events`. Tenant and key identify on
 - **Signing.** Sign every real outbound attempt. M1 uses the same HMAC-SHA256 contract with a single operator-configured endpoint key. M2 adds per-endpoint env key references and verification tests. Send `Webhook-Id` (delivery UUID), `Webhook-Timestamp` (Unix seconds), and `Webhook-Signature` (`v1,<base64 MAC>`). Sign the delivery ID, dot, timestamp, dot, and exact transmitted bytes. Receivers verify against raw bytes with a constant-time comparison, enforce a timestamp window, and deduplicate by delivery ID. A replay gets a new delivery ID. Secrets come from environment variables.
 - **CLI.** Use WSS and a bearer header. An after-commit notification feeds connected clients from the API process in M4. Use a bounded buffer, disconnect slow clients, and show a gap on reconnect. The Python process posts the frame payload to a locally chosen loopback URL with a deadline and redirects disabled. The gateway never connects to a developer's localhost.
 
+### Enable the M1 sender
+
+Set `GATEWAY_DELIVERY_ENABLED=true`, `GATEWAY_ALLOWED_DESTINATIONS` to a comma-separated list of exact HTTPS URLs on port 443, and `GATEWAY_SIGNING_KEY` to a Base64-encoded secret of at least 32 bytes. Use approved DNS hostnames and keep the worker on a network with restricted outbound access. The operator must add an enabled endpoint row whose URL matches the allowlist. The M1 key is shared across its approved destinations.
+
+The project starts with polling disabled by default. Enable it in a private test environment while lease recovery is pending. A transport error leaves the attempt open so recovery can treat its outcome as unknown.
+
 ## Folder layout
 
 | Path | Responsibility |
