@@ -41,6 +41,9 @@ class DeliveryClaimTest {
     DeliveryResultService results;
 
     @Autowired
+    DeliveryRecovery recovery;
+
+    @Autowired
     JdbcTemplate jdbc;
 
     @DynamicPropertySource
@@ -228,7 +231,7 @@ class DeliveryClaimTest {
         WebhookSender sender = mock(WebhookSender.class);
         when(sender.send(id, "https://example.com/hook", new byte[]{'1'})).thenReturn(204);
 
-        new DeliveryWorker(claims, results, jdbc, sender).poll();
+        new DeliveryWorker(claims, results, recovery, jdbc, sender).poll();
 
         assertThat(jdbc.queryForObject("SELECT state FROM deliveries WHERE id = ?", String.class, id))
                 .isEqualTo("succeeded");
@@ -240,7 +243,7 @@ class DeliveryClaimTest {
         WebhookSender sender = mock(WebhookSender.class);
         when(sender.send(eq(id), any(), any())).thenThrow(new SocketTimeoutException());
 
-        new DeliveryWorker(claims, results, jdbc, sender).poll();
+        new DeliveryWorker(claims, results, recovery, jdbc, sender).poll();
 
         assertThat(jdbc.queryForObject("SELECT state FROM deliveries WHERE id = ?", String.class, id))
                 .isEqualTo("delivering");
@@ -255,12 +258,61 @@ class DeliveryClaimTest {
         jdbc.update("UPDATE endpoints SET enabled = false");
         WebhookSender sender = mock(WebhookSender.class);
 
-        new DeliveryWorker(claims, results, jdbc, sender).poll();
+        new DeliveryWorker(claims, results, recovery, jdbc, sender).poll();
 
         verify(sender).busy();
         verifyNoMoreInteractions(sender);
         assertThat(jdbc.queryForObject("SELECT last_error_code FROM deliveries WHERE id = ?",
                 String.class, id)).isEqualTo("destination_blocked");
+    }
+
+    @Test
+    void recoversOneAbandonedAttemptThenExhaustsTheBudget() {
+        UUID id = pendingDelivery(30);
+        ClaimedDelivery first = claims.claimNext().orElseThrow();
+        recovery.recoverExpired();
+        assertThat(claims.claimNext()).isEmpty();
+
+        expire(id);
+        recovery.recoverExpired();
+        ClaimedDelivery second = claims.claimNext().orElseThrow();
+        assertThat(second.deliveryId()).isEqualTo(id);
+        assertThat(second.leaseToken()).isNotEqualTo(first.leaseToken());
+        assertThat(results.markSucceeded(first, 204)).isFalse();
+
+        expire(id);
+        recovery.recoverExpired();
+        assertThat(claims.claimNext()).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT state FROM deliveries WHERE id = ?", String.class, id))
+                .isEqualTo("dead");
+        assertThat(jdbc.queryForList("""
+                SELECT attempt_no FROM delivery_attempts
+                WHERE delivery_id = ? AND outcome = 'unknown' AND finished_at IS NOT NULL
+                ORDER BY attempt_no
+                """, Integer.class, id)).containsExactly(1, 2);
+    }
+
+    @Test
+    void recoveryRollsBackTheAttemptIfMovingTheDeliveryFails() {
+        UUID id = pendingDelivery(30);
+        ClaimedDelivery claim = claims.claimNext().orElseThrow();
+        expire(id);
+        jdbc.execute("ALTER TABLE deliveries ADD CONSTRAINT reject_recovery_for_test CHECK (state <> 'failed')");
+        try {
+            assertThatThrownBy(recovery::recoverExpired).isInstanceOf(DataIntegrityViolationException.class);
+        } finally {
+            jdbc.execute("ALTER TABLE deliveries DROP CONSTRAINT reject_recovery_for_test");
+        }
+        assertThat(jdbc.queryForObject("""
+                SELECT lease_token FROM deliveries WHERE id = ? AND state = 'delivering'
+                """, UUID.class, id)).isEqualTo(claim.leaseToken());
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM delivery_attempts WHERE delivery_id = ? AND finished_at IS NULL
+                """, Long.class, id)).isEqualTo(1L);
+    }
+
+    private void expire(UUID id) {
+        jdbc.update("UPDATE deliveries SET lease_until = now() - interval '1 second' WHERE id = ?", id);
     }
 
     private UUID pendingDelivery(int secondsOverdue) {

@@ -11,19 +11,22 @@ class DeliveryWorker {
 
     private final DeliveryClaimService claims;
     private final DeliveryResultService results;
+    private final DeliveryRecovery recovery;
     private final JdbcTemplate jdbc;
     private final WebhookSender sender;
 
     DeliveryWorker(DeliveryClaimService claims, DeliveryResultService results,
-            JdbcTemplate jdbc, WebhookSender sender) {
+            DeliveryRecovery recovery, JdbcTemplate jdbc, WebhookSender sender) {
         this.claims = claims;
         this.results = results;
+        this.recovery = recovery;
         this.jdbc = jdbc;
         this.sender = sender;
     }
 
     @Scheduled(fixedDelay = 500)
     public void poll() {
+        recovery.recoverExpired();
         // A DNS lookup can still be unwinding after a canceled call.
         if (!sender.busy()) {
             claims.claimNext().ifPresent(this::deliver);
