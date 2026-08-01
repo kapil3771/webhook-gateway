@@ -41,7 +41,7 @@ class IngestTransactionTest {
 
     @BeforeEach
     void resetRows() {
-        jdbc.execute("TRUNCATE deliveries, events, endpoints");
+        jdbc.execute("TRUNCATE delivery_attempts, deliveries, events, endpoints");
     }
 
     @Test

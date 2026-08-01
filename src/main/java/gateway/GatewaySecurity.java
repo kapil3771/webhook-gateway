@@ -15,7 +15,7 @@ class GatewaySecurity {
                 .authorizeHttpRequests(requests -> requests.anyRequest().authenticated())
                 .httpBasic(Customizer.withDefaults())
                 .sessionManagement(sessions -> sessions.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-                .csrf(csrf -> csrf.ignoringRequestMatchers("/v1/events"))
+                .csrf(csrf -> csrf.ignoringRequestMatchers("/v1/events", "/v1/endpoints", "/v1/endpoints/*"))
                 .build();
     }
 }

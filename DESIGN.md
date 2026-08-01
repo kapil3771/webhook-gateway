@@ -67,9 +67,9 @@ M2 adds optional `Idempotency-Key` to `POST /events`. Tenant and key identify on
 
 ### Enable the M1 sender
 
-Set `GATEWAY_DELIVERY_ENABLED=true`, `GATEWAY_ALLOWED_DESTINATIONS` to a comma-separated list of exact HTTPS URLs on port 443, and `GATEWAY_SIGNING_KEY` to a Base64-encoded secret of at least 32 bytes. Use approved DNS hostnames and keep the worker on a network with restricted outbound access. The operator must add an enabled endpoint row whose URL matches the allowlist. The M1 key is shared across its approved destinations.
+Set `GATEWAY_DELIVERY_ENABLED=true`, `GATEWAY_ALLOWED_DESTINATIONS` to a comma-separated list of exact HTTPS URLs on port 443, and `GATEWAY_SIGNING_KEY` to a Base64-encoded secret of at least 32 bytes. Use approved DNS hostnames and keep the worker on a network with restricted outbound access. Register the approved URL with `POST /v1/endpoints`. The M1 key is shared across its approved destinations.
 
-The project starts with polling disabled by default. Enable it in a private test environment while lease recovery is pending. A transport error leaves the attempt open so recovery can treat its outcome as unknown.
+Polling starts disabled. In a private environment, enable it after configuring the allowlist, signing key, and outbound network policy. A transport error leaves the attempt open. Recovery records an unknown outcome after lease expiry and allows one more claim.
 
 ## Folder layout
 
@@ -82,7 +82,7 @@ The project starts with polling disabled by default. Enable it in a private test
 
 ## Done when
 
-- [ ] **M1 · End to end.** In a private environment, Java 21 and Flyway-backed Postgres accept a JSON event and deliver a signed request to an approved receiver. Testcontainers verifies atomic rollback, a slow/timeout receiver, simultaneous claims, and lease recovery.
+- [x] **M1 · End to end.** In a private environment, Java 21 and Flyway-backed Postgres accept a JSON event and deliver a signed request to an approved receiver. Testcontainers verifies atomic rollback, a slow/timeout receiver, simultaneous claims, and lease recovery.
 - [ ] **M2 · Reliability.** Bounded retry with jitter, dead-letter inspection, and tenant-scoped idempotency work. Tests cover concurrent duplicates, changed payload under the same key, tampered signatures, and worker death after receiver acceptance but before commit.
 - [ ] **M3 · Protection.** Customer endpoint registration is gated by safe egress. Per-endpoint limits and circuit transitions hold across workers. API keys can be revoked and tenant boundaries hold. Tests cover unsafe address rejection, DNS changes, redirects, concurrent rate limits, and cross-tenant access.
 - [ ] **M4 · Dashboard, replay, CLI.** Dashboard shows deliveries and attempts and triggers authorized replay. The Python CLI forwards live tenant events over WSS to loopback. Tests cover replay during an active delivery, wrong-tenant stream auth, and slow or disconnected clients.

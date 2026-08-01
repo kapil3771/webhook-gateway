@@ -8,16 +8,13 @@ import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.time.Instant;
-import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.stream.Collectors;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import okhttp3.Call;
@@ -33,28 +30,35 @@ import okhttp3.Response;
 class WebhookSender {
     private static final int CALL_TIMEOUT_SECONDS = 10;
     private final OkHttpClient client;
-    private final Set<HttpUrl> allowed;
+    private final DestinationAllowlist allowed;
     private final SecretKeySpec key;
 
+    private final long deadlineMillis;
+
     WebhookSender(String destinations, String base64Key) {
-        this.allowed = Arrays.stream(destinations.split(","))
-                .map(String::strip)
-                .map(WebhookSender::httpsUrl)
-                .collect(Collectors.toUnmodifiableSet());
-        byte[] secret = Base64.getDecoder().decode(base64Key);
-        if (secret.length < 32) {
-            throw new IllegalArgumentException("Webhook signing key must contain at least 32 bytes");
-        }
-        this.key = new SecretKeySpec(secret, "HmacSHA256");
-        this.client = new OkHttpClient.Builder()
+        this(destinations, base64Key, clientBuilder().build(), TimeUnit.SECONDS.toMillis(CALL_TIMEOUT_SECONDS));
+    }
+
+    static OkHttpClient.Builder clientBuilder() {
+        return new OkHttpClient.Builder()
                 .proxy(Proxy.NO_PROXY)
                 .dns(host -> checkedAddresses(Dns.SYSTEM.lookup(host)))
                 .followRedirects(false)
                 .followSslRedirects(false)
                 .retryOnConnectionFailure(false)
                 .connectTimeout(2, TimeUnit.SECONDS)
-                .callTimeout(CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                .build();
+                .callTimeout(CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+    }
+
+    WebhookSender(String destinations, String base64Key, OkHttpClient client, long deadlineMillis) {
+        this.allowed = new DestinationAllowlist(destinations);
+        byte[] secret = Base64.getDecoder().decode(base64Key);
+        if (secret.length < 32) {
+            throw new IllegalArgumentException("Webhook signing key must contain at least 32 bytes");
+        }
+        this.key = new SecretKeySpec(secret, "HmacSHA256");
+        this.client = client;
+        this.deadlineMillis = deadlineMillis;
     }
 
     boolean busy() {
@@ -80,7 +84,7 @@ class WebhookSender {
         });
 
         try {
-            return result.get(CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            return result.get(deadlineMillis, TimeUnit.MILLISECONDS);
         } catch (TimeoutException ex) {
             call.cancel();
             throw new InterruptedIOException("Webhook call deadline exceeded");
@@ -100,11 +104,8 @@ class WebhookSender {
             throws BlockedDestination {
         HttpUrl url;
         try {
-            url = httpsUrl(destination);
+            url = allowed.requireApproved(destination);
         } catch (IllegalArgumentException ex) {
-            throw new BlockedDestination();
-        }
-        if (!allowed.contains(url)) {
             throw new BlockedDestination();
         }
         // One-shot prevents HTTP follow-up logic from resending this POST.
@@ -132,16 +133,6 @@ class WebhookSender {
         } catch (GeneralSecurityException ex) {
             throw new IllegalStateException("Unable to sign webhook", ex);
         }
-    }
-
-    private static HttpUrl httpsUrl(String destination) {
-        HttpUrl url = HttpUrl.parse(destination);
-        if (url == null || !url.isHttps() || url.port() != 443 || url.fragment() != null
-                || !url.encodedUsername().isEmpty() || !url.encodedPassword().isEmpty()
-                || !url.host().matches("(?i)[a-z0-9.-]+\\.[a-z][a-z0-9-]*")) {
-            throw new IllegalArgumentException("Expected an HTTPS URL on port 443 with a DNS hostname");
-        }
-        return url;
     }
 
     static List<InetAddress> checkedAddresses(List<InetAddress> answers) throws BlockedDestination {
