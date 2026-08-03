@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -46,7 +47,15 @@ class EventController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Expected UTF-8 JSON", ex);
         }
 
-        return new AcceptedEvent(ingest.accept(LOCAL_TENANT_ID, payload));
+        var keys = Collections.list(request.getHeaders("Idempotency-Key"));
+        if (keys.isEmpty()) {
+            return new AcceptedEvent(ingest.accept(LOCAL_TENANT_ID, payload));
+        }
+        String key = keys.getFirst();
+        if (keys.size() != 1 || key.contains(",") || !key.matches("[!-~]{1,128}")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid Idempotency-Key");
+        }
+        return new AcceptedEvent(ingest.accept(LOCAL_TENANT_ID, payload, key));
     }
 
     record AcceptedEvent(UUID id) {}

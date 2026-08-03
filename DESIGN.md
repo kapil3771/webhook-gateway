@@ -18,7 +18,7 @@ UUID primary keys, UTC `timestamptz`, and foreign keys throughout. M1 uses one s
 | --- | --- |
 | `tenants` | `id`, `name`, `created_at` |
 | `endpoints` | `id`, `tenant_id`, `url`, `enabled`, `signing_key_ref`, `created_at`. URL is immutable. Disable and create a new endpoint to change it. |
-| `events` | `id`, `tenant_id`, `payload bytea`, `created_at`. M2 adds nullable `idempotency_key` and `request_hash`, with a partial unique index on `(tenant_id, idempotency_key)` where the key exists. |
+| `events` | `id`, `tenant_id`, `payload bytea`, `created_at`. M2 adds nullable `idempotency_key`, with a partial unique index on `(tenant_id, idempotency_key)` where the key exists. |
 | `deliveries` | `id`, `tenant_id`, `event_id`, `endpoint_id`, `state`, `attempt_count`, `next_attempt_at`, `lease_token`, `lease_until`, `last_error_code`, `created_at`, `updated_at`. M4 adds nullable `replay_of_delivery_id`, linked within the tenant. |
 | `delivery_attempts` | `id`, `tenant_id`, `delivery_id`, `attempt_no`, `started_at`, `finished_at`, `outcome`, `http_status`, `error_code`. Unique `(delivery_id, attempt_no)`. |
 | `api_keys` (M3) | `id`, `tenant_id`, unique `key_digest`, `created_at`, `revoked_at`. Provision high-entropy keys through the operator and store only their digests. |
@@ -40,7 +40,7 @@ All customer routes are under `/v1`. M1–M2 run in a private single-tenant envi
 | `POST /deliveries/{id}/replay`, M4 | Create a fresh delivery for a terminal original or replay. Use the same event and endpoint, a new delivery ID, and a pointer to the selected delivery. Return 202. Return 409 if the selected row is active or the endpoint is disabled. Repeated requests create separate replays. |
 | `GET /stream`, M4 | Authenticated WebSocket upgrade. Push live committed events for the caller's tenant. |
 
-M2 adds optional `Idempotency-Key` to `POST /events`. Tenant and key identify one accepted event. Identical request bytes return 202 and the original ID without adding jobs. Different bytes under the same key return 409. Enforce uniqueness in the ingest transaction and test concurrent re-submission. Keep the key for as long as its event is retained.
+M2 adds optional `Idempotency-Key` to `POST /events`. The header accepts one key of 1–128 visible ASCII characters, excluding commas. Tenant and key identify one accepted event. Identical request bytes return 202 and the original ID without adding jobs. Different bytes under the same key return 409. Enforce uniqueness in the ingest transaction and compare against the stored payload bytes. Keep the key for as long as its event is retained.
 
 ## Queue and delivery
 

@@ -33,6 +33,32 @@ class EventControllerTest {
     }
 
     @Test
+    void acceptsAnIdempotencyKey() throws Exception {
+        byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
+        UUID eventId = UUID.randomUUID();
+        when(ingest.accept(EventController.LOCAL_TENANT_ID, body, "order-123")).thenReturn(eventId);
+
+        mvc.perform(post("/v1/events").contentType(MediaType.APPLICATION_JSON).content(body)
+                        .header("Idempotency-Key", "order-123"))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.id").value(eventId.toString()));
+    }
+
+    @Test
+    void rejectsInvalidOrRepeatedKeys() throws Exception {
+        for (String key : new String[]{"", "two words", "joined,keys", "x".repeat(129)}) {
+            mvc.perform(post("/v1/events").contentType(MediaType.APPLICATION_JSON).content("{}")
+                            .header("Idempotency-Key", key))
+                    .andExpect(status().isBadRequest());
+        }
+        mvc.perform(post("/v1/events").contentType(MediaType.APPLICATION_JSON).content("{}")
+                        .header("Idempotency-Key", "first", "second"))
+                .andExpect(status().isBadRequest());
+
+        verifyNoInteractions(ingest);
+    }
+
+    @Test
     void rejectsOversizeBeforeIngest() throws Exception {
         mvc.perform(post("/v1/events").contentType(MediaType.APPLICATION_JSON)
                         .content(new byte[EventController.MAX_PAYLOAD_BYTES + 1]))

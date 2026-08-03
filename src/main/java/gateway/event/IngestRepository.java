@@ -1,6 +1,7 @@
 package gateway.event;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -13,9 +14,19 @@ class IngestRepository {
         this.jdbc = jdbc;
     }
 
-    void insertEvent(UUID eventId, UUID tenantId, byte[] payload) {
-        jdbc.update("INSERT INTO events (id, tenant_id, payload) VALUES (?, ?, ?)",
-                eventId, tenantId, payload);
+    boolean insertEvent(UUID eventId, UUID tenantId, byte[] payload, String key) {
+        return jdbc.update("""
+                INSERT INTO events (id, tenant_id, payload, idempotency_key)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (tenant_id, idempotency_key) WHERE idempotency_key IS NOT NULL
+                DO NOTHING
+                """, eventId, tenantId, payload, key) == 1;
+    }
+
+    Optional<UUID> findMatchingEvent(UUID tenantId, String key, byte[] payload) {
+        return jdbc.queryForList("""
+                SELECT id FROM events WHERE tenant_id = ? AND idempotency_key = ? AND payload = ?
+                """, UUID.class, tenantId, key, payload).stream().findFirst();
     }
 
     List<UUID> findEnabledEndpoints(UUID tenantId) {

@@ -5,14 +5,20 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.web.server.ResponseStatusException;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -93,7 +99,7 @@ class IngestTransactionTest {
                     FOR EACH ROW EXECUTE FUNCTION reject_second_job()
                     """);
 
-            assertThatThrownBy(() -> ingest.accept(TENANT, BODY))
+            assertThatThrownBy(() -> ingest.accept(TENANT, BODY, "rollback-key"))
                     .isInstanceOf(DataIntegrityViolationException.class)
                     .rootCause()
                     .hasMessageContaining("forced second job failure");
@@ -103,6 +109,39 @@ class IngestTransactionTest {
 
         assertThat(jdbc.queryForObject("SELECT count(*) FROM events", Long.class)).isZero();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM deliveries", Long.class)).isZero();
+    }
+
+    @Test
+    void concurrentReplaysCreateOneEventAndOneJob() throws Exception {
+        endpoint(TENANT, true);
+        var start = new CyclicBarrier(2);
+        try (var threads = Executors.newFixedThreadPool(2)) {
+            Callable<UUID> request = () -> {
+                start.await(5, TimeUnit.SECONDS);
+                return ingest.accept(TENANT, BODY, "concurrent-key");
+            };
+            var first = threads.submit(request);
+            var second = threads.submit(request);
+            assertThat(first.get(10, TimeUnit.SECONDS)).isEqualTo(second.get(10, TimeUnit.SECONDS));
+        }
+
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM events", Long.class)).isEqualTo(1L);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM deliveries", Long.class)).isEqualTo(1L);
+    }
+
+    @Test
+    void conflictsOnDifferentBytesAndScopesKeysByTenant() {
+        UUID otherTenant = UUID.randomUUID();
+        jdbc.update("INSERT INTO tenants (id, name) VALUES (?, 'Other')", otherTenant);
+        UUID first = ingest.accept(TENANT, BODY, "shared-key");
+        byte[] changed = "{ \"type\" : \"example\" }".getBytes(StandardCharsets.UTF_8);
+
+        assertThatThrownBy(() -> ingest.accept(TENANT, changed, "shared-key"))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+        assertThat(ingest.accept(TENANT, BODY, "shared-key")).isEqualTo(first);
+        assertThat(ingest.accept(otherTenant, changed, "shared-key")).isNotEqualTo(first);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM events", Long.class)).isEqualTo(2L);
     }
 
     private UUID endpoint(UUID tenantId, boolean enabled) {
