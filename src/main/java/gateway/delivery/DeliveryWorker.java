@@ -62,6 +62,7 @@ class DeliveryWorker {
         } catch (IOException ex) {
             log.warn("Delivery {} has an unknown transport outcome ({})",
                     claim.deliveryId(), ex.getClass().getSimpleName());
+            results.markTransportUnknown(claim);
             return;
         }
 

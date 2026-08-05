@@ -69,7 +69,7 @@ M2 adds optional `Idempotency-Key` to `POST /events`. The header accepts one key
 
 Set `GATEWAY_DELIVERY_ENABLED=true`, `GATEWAY_ALLOWED_DESTINATIONS` to a comma-separated list of exact HTTPS URLs on port 443, and `GATEWAY_SIGNING_KEY` to a Base64-encoded secret of at least 32 bytes. Use approved DNS hostnames and keep the worker on a network with restricted outbound access. Register the approved URL with `POST /v1/endpoints`. The M1 key is shared across its approved destinations.
 
-Polling starts disabled. In a private environment, enable it after configuring the allowlist, signing key, and outbound network policy. A transport error leaves the attempt open. Recovery records an unknown outcome after lease expiry and allows one more claim.
+Polling starts disabled. In a private environment, enable it after configuring the allowlist, signing key, and outbound network policy. Under M2, a transport error records an unknown outcome immediately while the lease is valid. An abandoned claim is recovered when its lease expires. Both share the same retry budget and backoff schedule.
 
 ## Folder layout
 

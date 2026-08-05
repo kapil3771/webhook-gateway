@@ -123,7 +123,7 @@ class M1IntegrationTest {
     }
 
     @Test
-    void slowReceiverLeavesAnUnknownAttemptAndDisableStopsTheRecoverySend() throws Exception {
+    void slowReceiverSchedulesARetryAndDisableStopsTheNextSend() throws Exception {
         String endpoint = register();
         ingest("{\"order\":2}");
         try (var receiver = new TlsReceiver()) {
@@ -132,18 +132,43 @@ class M1IntegrationTest {
             var worker = worker(receiver, 1000);
             worker.poll();
             assertThat(receiver.server.takeRequest(1, TimeUnit.SECONDS)).isNotNull();
-            assertThat(jdbc.queryForObject("SELECT state FROM deliveries", String.class)).isEqualTo("delivering");
+            assertThat(jdbc.queryForObject("SELECT state FROM deliveries", String.class)).isEqualTo("failed");
             mvc.perform(patch("/v1/endpoints/{id}", endpoint).header(HttpHeaders.AUTHORIZATION, AUTH)
                     .contentType(MediaType.APPLICATION_JSON).content("{\"enabled\":false}"))
                     .andExpect(status().isOk()).andExpect(jsonPath("$.enabled").value(false));
-            jdbc.execute("UPDATE deliveries SET lease_until = now() - interval '1 second'");
-            recovery.recoverExpired();
+            jdbc.execute("UPDATE deliveries SET next_attempt_at = now()");
             assertThat(jdbc.queryForObject("SELECT outcome FROM delivery_attempts", String.class))
                     .isEqualTo("unknown");
             // The canceled client can still be unwinding. Use a fresh one for the next poll.
             worker(receiver, 1000).poll();
             assertThat(jdbc.queryForObject("SELECT state FROM deliveries", String.class)).isEqualTo("dead");
             assertThat(receiver.server.getRequestCount()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void retriesATransientHttpsResponseAfterTheDueTimeWithTheSameDeliveryId() throws Exception {
+        register();
+        ingest("{\"order\":3}");
+        try (var receiver = new TlsReceiver()) {
+            receiver.server.enqueue(new MockResponse().setResponseCode(503));
+            receiver.server.enqueue(new MockResponse().setResponseCode(204));
+
+            worker(receiver, 5000).poll();
+            var first = receiver.server.takeRequest(1, TimeUnit.SECONDS);
+            assertThat(first).isNotNull();
+            worker(receiver, 5000).poll();
+            assertThat(receiver.server.getRequestCount()).isEqualTo(1);
+
+            jdbc.execute("UPDATE deliveries SET next_attempt_at = now()");
+            worker(receiver, 5000).poll();
+            var second = receiver.server.takeRequest(1, TimeUnit.SECONDS);
+            assertThat(second).isNotNull();
+            assertThat(second.getHeader("Webhook-Id")).isEqualTo(first.getHeader("Webhook-Id"));
+            assertThat(second.getBody().readByteArray()).containsExactly(first.getBody().readByteArray());
+            assertThat(jdbc.queryForObject("SELECT state FROM deliveries", String.class)).isEqualTo("succeeded");
+            assertThat(jdbc.queryForList("SELECT http_status FROM delivery_attempts ORDER BY attempt_no",
+                    Integer.class)).containsExactly(503, 204);
         }
     }
 

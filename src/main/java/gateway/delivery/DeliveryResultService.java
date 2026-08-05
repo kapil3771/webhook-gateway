@@ -1,6 +1,6 @@
 package gateway.delivery;
 
-import java.util.List;
+import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -20,60 +20,68 @@ public class DeliveryResultService {
             throw new IllegalArgumentException(
                     "markSucceeded requires a 2xx status but got " + httpStatus);
         }
-        return finish(claim, httpStatus, "succeeded", "succeeded", null);
+        return finishActive(claim, httpStatus, "succeeded", null, false);
     }
 
-    /** Returns true if the failure was saved, false if the result was stale. */
     @Transactional
     public boolean markHttpFailure(ClaimedDelivery claim, int httpStatus) {
         if (httpStatus < 100 || httpStatus > 599 || (httpStatus >= 200 && httpStatus <= 299)) {
             throw new IllegalArgumentException(
                     "markHttpFailure requires a non-2xx HTTP status but got " + httpStatus);
         }
-        return finish(claim, httpStatus, "dead", "failed", "http_non_2xx");
+        return finishActive(claim, httpStatus, "failed", "http_non_2xx",
+                DeliveryRetryPolicy.retriesHttpStatus(httpStatus));
     }
 
     @Transactional
     public boolean markBlocked(ClaimedDelivery claim) {
-        return finish(claim, null, "dead", "failed", "destination_blocked");
+        return finishActive(claim, null, "failed", "destination_blocked", false);
     }
 
-    private boolean finish(ClaimedDelivery claim, Integer httpStatus, String state,
-            String outcome, String errorCode) {
-        List<Integer> attemptNos = jdbc.queryForList("""
-                UPDATE deliveries
-                SET state = ?,
-                    last_error_code = ?,
-                    lease_token = NULL,
-                    lease_until = NULL,
-                    updated_at = now()
-                WHERE id = ?
-                  AND lease_token = ?
-                  AND state = 'delivering'
-                  AND lease_until > now()
-                RETURNING attempt_count
-                """, Integer.class, state, errorCode, claim.deliveryId(), claim.leaseToken());
+    @Transactional
+    public boolean markTransportUnknown(ClaimedDelivery claim) {
+        return finishActive(claim, null, "unknown", "transport_unknown", true);
+    }
 
-        if (attemptNos.isEmpty()) {
-            return false; // stale: wrong token, expired lease, or not delivering
+    private boolean finishActive(ClaimedDelivery claim, Integer httpStatus, String outcome,
+            String errorCode, boolean retryable) {
+        var attemptNos = jdbc.queryForList("""
+                SELECT attempt_count FROM deliveries
+                WHERE id = ? AND lease_token = ? AND state = 'delivering'
+                FOR UPDATE
+                """, Integer.class, claim.deliveryId(), claim.leaseToken());
+
+        if (attemptNos.isEmpty() || !Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT lease_until > clock_timestamp() FROM deliveries WHERE id = ?
+                """, Boolean.class, claim.deliveryId()))) {
+            return false;
         }
 
-        int attemptNo = attemptNos.get(0);
+        finishLocked(claim.deliveryId(), attemptNos.getFirst(), httpStatus, outcome, errorCode, retryable);
+        return true;
+    }
+
+    // Both callers own the delivery row lock and the surrounding transaction.
+    void finishLocked(UUID deliveryId, int attemptNo, Integer httpStatus, String outcome,
+            String errorCode, boolean retryable) {
+        Integer delay = retryable ? DeliveryRetryPolicy.delayMillis(attemptNo) : null;
+        String state = delay != null ? "failed" : ("succeeded".equals(outcome) ? "succeeded" : "dead");
 
         int updated = jdbc.update("""
                 UPDATE delivery_attempts
-                SET finished_at = now(),
-                    outcome = ?,
-                    http_status = ?,
-                    error_code = ?
-                WHERE delivery_id = ? AND attempt_no = ?
-                """, outcome, httpStatus, errorCode, claim.deliveryId(), attemptNo);
-
+                SET finished_at = now(), outcome = ?, http_status = ?, error_code = ?
+                WHERE delivery_id = ? AND attempt_no = ? AND finished_at IS NULL
+                """, outcome, httpStatus, errorCode, deliveryId, attemptNo);
         if (updated != 1) {
-            throw new IllegalStateException(
-                    "Expected one attempt row for delivery " + claim.deliveryId()
-                            + " attempt " + attemptNo + " but updated " + updated);
+            throw new IllegalStateException("Missing open attempt " + attemptNo + " for delivery " + deliveryId);
         }
-        return true;
+
+        jdbc.update("""
+                UPDATE deliveries
+                SET state = ?, last_error_code = ?,
+                    next_attempt_at = statement_timestamp() + CAST(? AS integer) * interval '1 millisecond',
+                    lease_token = NULL, lease_until = NULL, updated_at = now()
+                WHERE id = ?
+                """, state, errorCode, delay, deliveryId);
     }
 }

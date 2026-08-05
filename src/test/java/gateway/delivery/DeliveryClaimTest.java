@@ -188,13 +188,13 @@ class DeliveryClaimTest {
     }
 
     @Test
-    void recordsHttpFailureOnlyForTheCurrentLease() {
+    void recordsPermanentHttpFailureOnlyForTheCurrentLease() {
         UUID id = pendingDelivery(30);
         ClaimedDelivery claim = claims.claimNext().orElseThrow();
 
-        assertThat(results.markHttpFailure(new ClaimedDelivery(id, UUID.randomUUID()), 503))
+        assertThat(results.markHttpFailure(new ClaimedDelivery(id, UUID.randomUUID()), 404))
                 .isFalse();
-        assertThat(results.markHttpFailure(claim, 503)).isTrue();
+        assertThat(results.markHttpFailure(claim, 404)).isTrue();
         assertThat(jdbc.queryForObject("""
                 SELECT count(*) FROM deliveries
                 WHERE id = ? AND state = 'dead' AND last_error_code = 'http_non_2xx'
@@ -203,7 +203,7 @@ class DeliveryClaimTest {
         assertThat(jdbc.queryForObject("""
                 SELECT count(*) FROM delivery_attempts
                 WHERE delivery_id = ? AND attempt_no = 1 AND finished_at IS NOT NULL
-                    AND outcome = 'failed' AND http_status = 503 AND error_code = 'http_non_2xx'
+                    AND outcome = 'failed' AND http_status = 404 AND error_code = 'http_non_2xx'
                 """, Long.class, id)).isEqualTo(1L);
     }
 
@@ -238,7 +238,7 @@ class DeliveryClaimTest {
     }
 
     @Test
-    void workerLeavesATimedOutAttemptOpenForRecovery() throws Exception {
+    void workerSchedulesATimedOutAttemptAsUnknown() throws Exception {
         UUID id = pendingDelivery(30);
         WebhookSender sender = mock(WebhookSender.class);
         when(sender.send(eq(id), any(), any())).thenThrow(new SocketTimeoutException());
@@ -246,9 +246,10 @@ class DeliveryClaimTest {
         new DeliveryWorker(claims, results, recovery, jdbc, sender).poll();
 
         assertThat(jdbc.queryForObject("SELECT state FROM deliveries WHERE id = ?", String.class, id))
-                .isEqualTo("delivering");
+                .isEqualTo("failed");
         assertThat(jdbc.queryForObject("""
-                SELECT count(*) FROM delivery_attempts WHERE delivery_id = ? AND finished_at IS NULL
+                SELECT count(*) FROM delivery_attempts WHERE delivery_id = ? AND finished_at IS NOT NULL
+                    AND outcome = 'unknown' AND error_code = 'transport_unknown' AND http_status IS NULL
                 """, Long.class, id)).isEqualTo(1L);
     }
 
@@ -267,7 +268,7 @@ class DeliveryClaimTest {
     }
 
     @Test
-    void recoversOneAbandonedAttemptThenExhaustsTheBudget() {
+    void expiredAndHttpAttemptsShareTheSameRetryBudget() {
         UUID id = pendingDelivery(30);
         ClaimedDelivery first = claims.claimNext().orElseThrow();
         recovery.recoverExpired();
@@ -275,21 +276,43 @@ class DeliveryClaimTest {
 
         expire(id);
         recovery.recoverExpired();
-        ClaimedDelivery second = claims.claimNext().orElseThrow();
-        assertThat(second.deliveryId()).isEqualTo(id);
-        assertThat(second.leaseToken()).isNotEqualTo(first.leaseToken());
-        assertThat(results.markSucceeded(first, 204)).isFalse();
-
-        expire(id);
-        recovery.recoverExpired();
         assertThat(claims.claimNext()).isEmpty();
+        assertThat(jdbc.queryForObject("""
+                SELECT outcome FROM delivery_attempts WHERE delivery_id = ? AND attempt_no = 1
+                """, String.class, id)).isEqualTo("unknown");
+
+        for (int attempt = 2; attempt <= 6; attempt++) {
+            jdbc.update("UPDATE deliveries SET next_attempt_at = now() WHERE id = ?", id);
+            ClaimedDelivery claim = claims.claimNext().orElseThrow();
+            assertThat(claim.deliveryId()).isEqualTo(id);
+            assertThat(claim.leaseToken()).isNotEqualTo(first.leaseToken());
+            assertThat(results.markSucceeded(first, 204)).isFalse();
+            assertThat(results.markHttpFailure(claim, 503)).isTrue();
+            assertThat(claims.claimNext()).isEmpty();
+        }
+
         assertThat(jdbc.queryForObject("SELECT state FROM deliveries WHERE id = ?", String.class, id))
                 .isEqualTo("dead");
         assertThat(jdbc.queryForList("""
                 SELECT attempt_no FROM delivery_attempts
-                WHERE delivery_id = ? AND outcome = 'unknown' AND finished_at IS NOT NULL
-                ORDER BY attempt_no
-                """, Integer.class, id)).containsExactly(1, 2);
+                WHERE delivery_id = ? AND finished_at IS NOT NULL ORDER BY attempt_no
+                """, Integer.class, id)).containsExactly(1, 2, 3, 4, 5, 6);
+    }
+
+    @Test
+    void retryableHttpFailureStoresAFutureDueTimeAndClearsTheLease() {
+        UUID id = pendingDelivery(30);
+        ClaimedDelivery claim = claims.claimNext().orElseThrow();
+
+        assertThat(results.markHttpFailure(claim, 429)).isTrue();
+
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM deliveries
+                WHERE id = ? AND state = 'failed' AND lease_token IS NULL AND lease_until IS NULL
+                  AND next_attempt_at > now()
+                  AND next_attempt_at - updated_at BETWEEN interval '4 seconds' AND interval '7 seconds'
+                """, Long.class, id)).isEqualTo(1L);
+        assertThat(claims.claimNext()).isEmpty();
     }
 
     @Test
