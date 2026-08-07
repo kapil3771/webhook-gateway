@@ -31,12 +31,12 @@ class WebhookSender {
     private static final int CALL_TIMEOUT_SECONDS = 10;
     private final OkHttpClient client;
     private final DestinationAllowlist allowed;
-    private final SecretKeySpec key;
+    private final SigningKeys keys;
 
     private final long deadlineMillis;
 
-    WebhookSender(String destinations, String base64Key) {
-        this(destinations, base64Key, clientBuilder().build(), TimeUnit.SECONDS.toMillis(CALL_TIMEOUT_SECONDS));
+    WebhookSender(String destinations, SigningKeys keys) {
+        this(destinations, keys, clientBuilder().build(), TimeUnit.SECONDS.toMillis(CALL_TIMEOUT_SECONDS));
     }
 
     static OkHttpClient.Builder clientBuilder() {
@@ -50,13 +50,9 @@ class WebhookSender {
                 .callTimeout(CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
     }
 
-    WebhookSender(String destinations, String base64Key, OkHttpClient client, long deadlineMillis) {
+    WebhookSender(String destinations, SigningKeys keys, OkHttpClient client, long deadlineMillis) {
         this.allowed = new DestinationAllowlist(destinations);
-        byte[] secret = Base64.getDecoder().decode(base64Key);
-        if (secret.length < 32) {
-            throw new IllegalArgumentException("Webhook signing key must contain at least 32 bytes");
-        }
-        this.key = new SecretKeySpec(secret, "HmacSHA256");
+        this.keys = keys;
         this.client = client;
         this.deadlineMillis = deadlineMillis;
     }
@@ -65,8 +61,8 @@ class WebhookSender {
         return client.dispatcher().runningCallsCount() != 0;
     }
 
-    int send(UUID deliveryId, String destination, byte[] payload) throws IOException {
-        Request request = request(deliveryId, destination, payload, Instant.now().getEpochSecond());
+    int send(UUID deliveryId, String destination, String keyReference, byte[] payload) throws IOException {
+        Request request = request(deliveryId, destination, keyReference, payload, Instant.now().getEpochSecond());
         Call call = client.newCall(request);
         var result = new CompletableFuture<Integer>();
         call.enqueue(new Callback() {
@@ -100,7 +96,8 @@ class WebhookSender {
         }
     }
 
-    Request request(UUID deliveryId, String destination, byte[] payload, long timestamp)
+    Request request(UUID deliveryId, String destination, String keyReference,
+            byte[] payload, long timestamp)
             throws BlockedDestination {
         HttpUrl url;
         try {
@@ -120,11 +117,11 @@ class WebhookSender {
         return new Request.Builder().url(url).post(body)
                 .header("Webhook-Id", deliveryId.toString())
                 .header("Webhook-Timestamp", Long.toString(timestamp))
-                .header("Webhook-Signature", signature(deliveryId, timestamp, payload))
+                .header("Webhook-Signature", signature(keys.require(keyReference), deliveryId, timestamp, payload))
                 .build();
     }
 
-    private String signature(UUID deliveryId, long timestamp, byte[] payload) {
+    private String signature(SecretKeySpec key, UUID deliveryId, long timestamp, byte[] payload) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(key);

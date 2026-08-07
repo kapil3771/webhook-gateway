@@ -1,6 +1,7 @@
 package gateway.delivery;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -10,9 +11,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.net.InetAddress;
+import java.security.MessageDigest;
+import java.util.UUID;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -20,6 +24,7 @@ import okhttp3.Dispatcher;
 import okhttp3.OkHttpClient;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
+import okhttp3.mockwebserver.RecordedRequest;
 import okhttp3.tls.HandshakeCertificates;
 import okhttp3.tls.HeldCertificate;
 import org.junit.jupiter.api.BeforeEach;
@@ -27,6 +32,10 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -50,6 +59,23 @@ class M1IntegrationTest {
     private static final String AUTH = "Basic " + Base64.getEncoder()
             .encodeToString("operator:test-operator".getBytes(StandardCharsets.US_ASCII));
     private static final byte[] KEY = new byte[32];
+    private static final byte[] OTHER_KEY = "01234567890123456789012345678901".getBytes(StandardCharsets.US_ASCII);
+    private static final String OTHER_REFERENCE = "GATEWAY_SIGNING_KEY_OTHER";
+
+    @TestConfiguration
+    static class TestSigningKeys {
+        @Bean
+        @Primary
+        SigningKeys fixtureSigningKeys() {
+            return new SigningKeys(ref -> switch (ref) {
+                case SigningKeys.DEFAULT_REFERENCE -> Base64.getEncoder().encodeToString(KEY);
+                case OTHER_REFERENCE -> Base64.getEncoder().encodeToString(OTHER_KEY);
+                default -> null;
+            });
+        }
+    }
+
+    @Autowired SigningKeys signingKeys;
 
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate jdbc;
@@ -104,12 +130,7 @@ class M1IntegrationTest {
             byte[] payload = request.getBody().readByteArray();
             assertThat(new String(payload, StandardCharsets.UTF_8)).isEqualTo(" { \"order\": 1 } ");
             String delivery = request.getHeader("Webhook-Id");
-            String timestamp = request.getHeader("Webhook-Timestamp");
-            Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(KEY, "HmacSHA256"));
-            mac.update((delivery + "." + timestamp + ".").getBytes(StandardCharsets.US_ASCII));
-            assertThat(request.getHeader("Webhook-Signature"))
-                    .isEqualTo("v1," + Base64.getEncoder().encodeToString(mac.doFinal(payload)));
+            assertThat(verifies(request, payload, KEY)).isTrue();
 
             mvc.perform(get("/v1/deliveries").param("eventId", event).param("state", "succeeded")
                     .header(HttpHeaders.AUTHORIZATION, AUTH))
@@ -190,9 +211,125 @@ class M1IntegrationTest {
         }
     }
 
+    @Test
+    void sendsEachEndpointWithItsOwnKeyAndDetectsTampering() throws Exception {
+        String firstEndpoint = register();
+        String secondEndpoint = register(OTHER_REFERENCE);
+        ingest("{\"order\":4}");
+
+        try (var receiver = new TlsReceiver()) {
+            receiver.server.enqueue(new MockResponse().setResponseCode(204));
+            receiver.server.enqueue(new MockResponse().setResponseCode(204));
+
+            for (int index = 0; index < 2; index++) {
+                worker(receiver, 5000).poll();
+                var request = receiver.server.takeRequest(1, TimeUnit.SECONDS);
+                assertThat(request).isNotNull();
+                String endpoint = jdbc.queryForObject("SELECT endpoint_id::text FROM deliveries WHERE id = ?",
+                        String.class, UUID.fromString(request.getHeader("Webhook-Id")));
+                assertThat(endpoint).isIn(firstEndpoint, secondEndpoint);
+                byte[] expected = endpoint.equals(firstEndpoint) ? KEY : OTHER_KEY;
+                byte[] wrong = endpoint.equals(firstEndpoint) ? OTHER_KEY : KEY;
+                byte[] payload = request.getBody().readByteArray();
+                assertThat(verifies(request, payload, expected)).isTrue();
+                assertThat(verifies(request, payload, wrong)).isFalse();
+                assertThat(verifies(request, "{}".getBytes(StandardCharsets.UTF_8), expected)).isFalse();
+            }
+        }
+    }
+
+    @Test
+    void listsOnlyDeadLettersAndNeverSendsWithoutTheConfiguredKey() throws Exception {
+        mvc.perform(post("/v1/endpoints").header(HttpHeaders.AUTHORIZATION, AUTH)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(Map.of("url", URL, "signingKeyRef", "GATEWAY_SIGNING_KEY_MISSING"))))
+                .andExpect(status().isBadRequest());
+        String endpoint = register(OTHER_REFERENCE);
+        String event = ingest("1");
+        jdbc.update("UPDATE endpoints SET signing_key_ref = ? WHERE id = ?",
+                "GATEWAY_SIGNING_KEY_REMOVED", UUID.fromString(endpoint));
+
+        try (var receiver = new TlsReceiver()) {
+            worker(receiver, 5000).poll();
+            assertThat(receiver.server.getRequestCount()).isZero();
+        }
+        ingest("2");
+        mvc.perform(get("/v1/deliveries").param("state", "dead"))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(get("/v1/deliveries").param("state", "dead").header(HttpHeaders.AUTHORIZATION, AUTH))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].event_id").value(event))
+                .andExpect(jsonPath("$.items[0].last_error_code").value("signing_key_unavailable"));
+        assertThat(jdbc.queryForObject("SELECT error_code FROM delivery_attempts", String.class))
+                .isEqualTo("signing_key_unavailable");
+    }
+
+    @Test
+    void recoversAfterReceiverAcceptanceAndAnUncommittedResult() throws Exception {
+        register();
+        ingest("{\"order\":5}");
+
+        try (var receiver = new TlsReceiver()) {
+            receiver.server.enqueue(new MockResponse().setResponseCode(204));
+            receiver.server.enqueue(new MockResponse().setResponseCode(204));
+            jdbc.execute("""
+                    ALTER TABLE deliveries ADD CONSTRAINT reject_success_for_test CHECK (state <> 'succeeded')
+                    """);
+            try {
+                assertThatThrownBy(() -> worker(receiver, 5000).poll())
+                        .isInstanceOf(DataIntegrityViolationException.class);
+            } finally {
+                jdbc.execute("ALTER TABLE deliveries DROP CONSTRAINT reject_success_for_test");
+            }
+            var accepted = receiver.server.takeRequest(1, TimeUnit.SECONDS);
+            assertThat(accepted).isNotNull();
+            UUID deliveryId = UUID.fromString(accepted.getHeader("Webhook-Id"));
+            UUID expiredToken = jdbc.queryForObject("""
+                    SELECT lease_token FROM deliveries WHERE id = ? AND state = 'delivering'
+                    """, UUID.class, deliveryId);
+            assertThat(jdbc.queryForObject("SELECT finished_at IS NULL FROM delivery_attempts", Boolean.class))
+                    .isTrue();
+
+            jdbc.execute("UPDATE deliveries SET lease_until = now() - interval '1 second'");
+            worker(receiver, 5000).poll();
+            assertThat(receiver.server.getRequestCount()).isEqualTo(1);
+            assertThat(jdbc.queryForObject("SELECT outcome FROM delivery_attempts", String.class))
+                    .isEqualTo("unknown");
+            jdbc.execute("UPDATE deliveries SET next_attempt_at = now()");
+            worker(receiver, 5000).poll();
+
+            var retry = receiver.server.takeRequest(1, TimeUnit.SECONDS);
+            assertThat(retry).isNotNull();
+            assertThat(retry.getHeader("Webhook-Id")).isEqualTo(accepted.getHeader("Webhook-Id"));
+            assertThat(retry.getBody().readByteArray()).containsExactly(accepted.getBody().readByteArray());
+            assertThat(results.markHttpFailure(new ClaimedDelivery(deliveryId, expiredToken), 503)).isFalse();
+            assertThat(jdbc.queryForObject("SELECT state FROM deliveries", String.class)).isEqualTo("succeeded");
+            assertThat(jdbc.queryForList("SELECT outcome FROM delivery_attempts ORDER BY attempt_no", String.class))
+                    .containsExactly("unknown", "succeeded");
+        }
+    }
+
+    private static boolean verifies(RecordedRequest request, byte[] payload, byte[] key) throws Exception {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(key, "HmacSHA256"));
+        String signedPrefix = request.getHeader("Webhook-Id") + "." + request.getHeader("Webhook-Timestamp") + ".";
+        mac.update(signedPrefix.getBytes(StandardCharsets.US_ASCII));
+        String expected = "v1," + Base64.getEncoder().encodeToString(mac.doFinal(payload));
+        return MessageDigest.isEqual(expected.getBytes(StandardCharsets.US_ASCII),
+                request.getHeader("Webhook-Signature").getBytes(StandardCharsets.US_ASCII));
+    }
+
     private String register() throws Exception {
+        return register(null);
+    }
+
+    private String register(String reference) throws Exception {
+        var request = json.createObjectNode().put("url", URL);
+        if (reference != null) {
+            request.put("signingKeyRef", reference);
+        }
         String response = mvc.perform(post("/v1/endpoints").header(HttpHeaders.AUTHORIZATION, AUTH)
-                .contentType(MediaType.APPLICATION_JSON).content("{\"url\":\"" + URL + "\"}"))
+                .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(request)))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
         return json.readTree(response).get("id").asText();
     }
@@ -205,7 +342,7 @@ class M1IntegrationTest {
     }
 
     private DeliveryWorker worker(TlsReceiver receiver, long timeoutMillis) {
-        var sender = new WebhookSender(URL, Base64.getEncoder().encodeToString(KEY),
+        var sender = new WebhookSender(URL, signingKeys,
                 receiver.client.newBuilder().dispatcher(new Dispatcher()).build(), timeoutMillis);
         return new DeliveryWorker(claims, results, recovery, jdbc, sender);
     }

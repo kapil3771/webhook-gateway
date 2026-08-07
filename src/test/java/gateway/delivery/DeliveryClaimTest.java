@@ -229,7 +229,7 @@ class DeliveryClaimTest {
     void workerSendsTheSavedBytesAndRecordsTheResponse() throws Exception {
         UUID id = pendingDelivery(30);
         WebhookSender sender = mock(WebhookSender.class);
-        when(sender.send(id, "https://example.com/hook", new byte[]{'1'})).thenReturn(204);
+        when(sender.send(id, "https://example.com/hook", "TEST_KEY_REF", new byte[]{'1'})).thenReturn(204);
 
         new DeliveryWorker(claims, results, recovery, jdbc, sender).poll();
 
@@ -241,7 +241,7 @@ class DeliveryClaimTest {
     void workerSchedulesATimedOutAttemptAsUnknown() throws Exception {
         UUID id = pendingDelivery(30);
         WebhookSender sender = mock(WebhookSender.class);
-        when(sender.send(eq(id), any(), any())).thenThrow(new SocketTimeoutException());
+        when(sender.send(eq(id), any(), any(), any())).thenThrow(new SocketTimeoutException());
 
         new DeliveryWorker(claims, results, recovery, jdbc, sender).poll();
 

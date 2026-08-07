@@ -39,6 +39,11 @@ public class DeliveryResultService {
     }
 
     @Transactional
+    public boolean markSigningKeyUnavailable(ClaimedDelivery claim) {
+        return finishActive(claim, null, "failed", "signing_key_unavailable", false);
+    }
+
+    @Transactional
     public boolean markTransportUnknown(ClaimedDelivery claim) {
         return finishActive(claim, null, "unknown", "transport_unknown", true);
     }

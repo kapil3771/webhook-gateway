@@ -14,7 +14,7 @@ class DeliveryWorkerConfiguration {
     @Bean
     DeliveryWorker deliveryWorker(DeliveryClaimService claims, DeliveryResultService results,
             DeliveryRecovery recovery, JdbcTemplate jdbc, @Value("${GATEWAY_ALLOWED_DESTINATIONS}") String destinations,
-            @Value("${GATEWAY_SIGNING_KEY}") String key) {
-        return new DeliveryWorker(claims, results, recovery, jdbc, new WebhookSender(destinations, key));
+            SigningKeys keys) {
+        return new DeliveryWorker(claims, results, recovery, jdbc, new WebhookSender(destinations, keys));
     }
 }

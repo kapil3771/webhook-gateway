@@ -35,7 +35,7 @@ class DeliveryWorker {
 
     private void deliver(ClaimedDelivery claim) {
         var destinations = jdbc.query("""
-                SELECT endpoints.url, endpoints.enabled, events.payload
+                SELECT endpoints.url, endpoints.enabled, endpoints.signing_key_ref, events.payload
                 FROM deliveries
                 JOIN endpoints ON endpoints.tenant_id = deliveries.tenant_id
                     AND endpoints.id = deliveries.endpoint_id
@@ -43,7 +43,7 @@ class DeliveryWorker {
                 WHERE deliveries.id = ? AND deliveries.lease_token = ?
                     AND deliveries.state = 'delivering' AND deliveries.lease_until > clock_timestamp()
                 """, (row, index) -> new Destination(row.getString("url"),
-                        row.getBoolean("enabled"), row.getBytes("payload")),
+                        row.getBoolean("enabled"), row.getString("signing_key_ref"), row.getBytes("payload")),
                 claim.deliveryId(), claim.leaseToken());
         if (destinations.isEmpty()) {
             return;
@@ -55,9 +55,12 @@ class DeliveryWorker {
         }
         int status;
         try {
-            status = sender.send(claim.deliveryId(), destination.url(), destination.payload());
+            status = sender.send(claim.deliveryId(), destination.url(), destination.keyReference(), destination.payload());
         } catch (WebhookSender.BlockedDestination ex) {
             results.markBlocked(claim);
+            return;
+        } catch (SigningKeys.Unavailable ex) {
+            results.markSigningKeyUnavailable(claim);
             return;
         } catch (IOException ex) {
             log.warn("Delivery {} has an unknown transport outcome ({})",
@@ -73,5 +76,5 @@ class DeliveryWorker {
         }
     }
 
-    private record Destination(String url, boolean enabled, byte[] payload) {}
+    private record Destination(String url, boolean enabled, String keyReference, byte[] payload) {}
 }

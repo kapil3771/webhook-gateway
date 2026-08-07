@@ -65,9 +65,11 @@ M2 adds optional `Idempotency-Key` to `POST /events`. The header accepts one key
 - **Signing.** Sign every real outbound attempt. M1 uses the same HMAC-SHA256 contract with a single operator-configured endpoint key. M2 adds per-endpoint env key references and verification tests. Send `Webhook-Id` (delivery UUID), `Webhook-Timestamp` (Unix seconds), and `Webhook-Signature` (`v1,<base64 MAC>`). Sign the delivery ID, dot, timestamp, dot, and exact transmitted bytes. Receivers verify against raw bytes with a constant-time comparison, enforce a timestamp window, and deduplicate by delivery ID. A replay gets a new delivery ID. Secrets come from environment variables.
 - **CLI.** Use WSS and a bearer header. An after-commit notification feeds connected clients from the API process in M4. Use a bounded buffer, disconnect slow clients, and show a gap on reconnect. The Python process posts the frame payload to a locally chosen loopback URL with a deadline and redirects disabled. The gateway never connects to a developer's localhost.
 
-### Enable the M1 sender
+### Enable the sender
 
-Set `GATEWAY_DELIVERY_ENABLED=true`, `GATEWAY_ALLOWED_DESTINATIONS` to a comma-separated list of exact HTTPS URLs on port 443, and `GATEWAY_SIGNING_KEY` to a Base64-encoded secret of at least 32 bytes. Use approved DNS hostnames and keep the worker on a network with restricted outbound access. Register the approved URL with `POST /v1/endpoints`. The M1 key is shared across its approved destinations.
+Set `GATEWAY_DELIVERY_ENABLED=true` and `GATEWAY_ALLOWED_DESTINATIONS` to the exact approved HTTPS URLs on port 443. Use approved DNS hostnames and keep the worker on a network with restricted outbound access. Configure one Base64-encoded secret of at least 32 random bytes per receiver under a name such as `GATEWAY_SIGNING_KEY_BILLING`. Pass that name as `signingKeyRef` when registering the endpoint. Existing M1 endpoints and registrations that omit the field use `GATEWAY_SIGNING_KEY`. A named reference resolves only to its own secret. If the secret is absent or invalid at send time, the delivery goes to `dead` with `signing_key_unavailable` and no request is sent.
+
+List dead letters with `GET /v1/deliveries?state=dead`. Use the attempts route to inspect the HTTP status or error code for each attempt. Manual replay is scheduled for M4.
 
 Polling starts disabled. In a private environment, enable it after configuring the allowlist, signing key, and outbound network policy. Under M2, a transport error records an unknown outcome immediately while the lease is valid. An abandoned claim is recovered when its lease expires. Both share the same retry budget and backoff schedule.
 
@@ -83,7 +85,7 @@ Polling starts disabled. In a private environment, enable it after configuring t
 ## Done when
 
 - [x] **M1 · End to end.** In a private environment, Java 21 and Flyway-backed Postgres accept a JSON event and deliver a signed request to an approved receiver. Testcontainers verifies atomic rollback, a slow/timeout receiver, simultaneous claims, and lease recovery.
-- [ ] **M2 · Reliability.** Bounded retry with jitter, dead-letter inspection, and tenant-scoped idempotency work. Tests cover concurrent duplicates, changed payload under the same key, tampered signatures, and worker death after receiver acceptance but before commit.
+- [x] **M2 · Reliability.** Bounded retry with jitter, dead-letter inspection, tenant-scoped idempotency, and per-endpoint signing work. Tests cover concurrent duplicates, changed payload under the same key, tampered signatures, and the crash window after receiver acceptance through an injected result-commit failure.
 - [ ] **M3 · Protection.** Customer endpoint registration is gated by safe egress. Per-endpoint limits and circuit transitions hold across workers. API keys can be revoked and tenant boundaries hold. Tests cover unsafe address rejection, DNS changes, redirects, concurrent rate limits, and cross-tenant access.
 - [ ] **M4 · Dashboard, replay, CLI.** Dashboard shows deliveries and attempts and triggers authorized replay. The Python CLI forwards live tenant events over WSS to loopback. Tests cover replay during an active delivery, wrong-tenant stream auth, and slow or disconnected clients.
 - [ ] **M5 · Deployment.** VM runs Compose behind Caddy HTTPS with persistent Postgres volumes and env-injected secrets. Monitor queue depth, oldest due job, attempt outcomes and latency. Verify a restore from backup and run one outage/restart smoke test.

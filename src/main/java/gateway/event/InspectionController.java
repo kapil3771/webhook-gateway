@@ -3,6 +3,7 @@ package gateway.event;
 import static gateway.event.EventController.LOCAL_TENANT_ID;
 
 import gateway.delivery.DestinationAllowlist;
+import gateway.delivery.SigningKeys;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
@@ -38,10 +39,12 @@ class InspectionController {
 
     private final NamedParameterJdbcTemplate jdbc;
     private final DestinationAllowlist allowlist;
+    private final SigningKeys signingKeys;
 
-    InspectionController(NamedParameterJdbcTemplate jdbc,
+    InspectionController(NamedParameterJdbcTemplate jdbc, SigningKeys signingKeys,
             @Value("${GATEWAY_ALLOWED_DESTINATIONS:}") String destinations) {
         this.jdbc = jdbc;
+        this.signingKeys = signingKeys;
         this.allowlist = new DestinationAllowlist(destinations);
     }
 
@@ -63,15 +66,19 @@ class InspectionController {
     @ResponseStatus(HttpStatus.CREATED)
     Map<String, Object> createEndpoint(@RequestBody RegisterEndpoint input) {
         final String url;
+        String keyReference = input.signingKeyRef() == null
+                ? SigningKeys.DEFAULT_REFERENCE : input.signingKeyRef();
         try {
             url = allowlist.requireApproved(input.url()).toString();
+            signingKeys.require(keyReference);
         } catch (IllegalArgumentException ex) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, ex.getMessage());
         }
         return one("""
                 INSERT INTO endpoints (id, tenant_id, url, signing_key_ref)
-                VALUES (:id, :tenant, :url, 'GATEWAY_SIGNING_KEY') RETURNING
-                """ + ENDPOINT, tenant().addValue("id", UUID.randomUUID()).addValue("url", url));
+                VALUES (:id, :tenant, :url, :keyReference) RETURNING
+                """ + ENDPOINT, tenant().addValue("id", UUID.randomUUID()).addValue("url", url)
+                        .addValue("keyReference", keyReference));
     }
 
     @GetMapping("/endpoints")
@@ -100,11 +107,17 @@ class InspectionController {
         if (state != null && !List.of("pending", "delivering", "succeeded", "failed", "dead").contains(state)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown delivery state");
         }
-        return page("SELECT " + DELIVERY + """
-                FROM deliveries WHERE tenant_id = :tenant
-                    AND (CAST(:eventId AS uuid) IS NULL OR event_id = :eventId)
-                    AND (CAST(:state AS text) IS NULL OR state = :state)
-                """, tenant().addValue("eventId", eventId).addValue("state", state), cursor, limit);
+        String sql = "SELECT " + DELIVERY + "FROM deliveries WHERE tenant_id = :tenant";
+        MapSqlParameterSource params = tenant();
+        if (eventId != null) {
+            sql += " AND event_id = :eventId";
+            params.addValue("eventId", eventId);
+        }
+        if (state != null) {
+            sql += " AND state = :state";
+            params.addValue("state", state);
+        }
+        return page(sql, params, cursor, limit);
     }
 
     @GetMapping("/deliveries/{id}")
@@ -163,7 +176,7 @@ class InspectionController {
         return new ResponseStatusException(HttpStatus.NOT_FOUND);
     }
 
-    record RegisterEndpoint(String url) {}
+    record RegisterEndpoint(String url, String signingKeyRef) {}
     record SetEndpoint(Boolean enabled) {}
     record Page(List<Map<String, Object>> items, String nextCursor) {}
     record AttemptPage(List<Map<String, Object>> items, Integer nextCursor) {}
