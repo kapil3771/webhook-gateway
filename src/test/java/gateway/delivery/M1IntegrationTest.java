@@ -11,6 +11,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.security.MessageDigest;
 import java.util.UUID;
 import java.nio.charset.StandardCharsets;
@@ -50,7 +51,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 @AutoConfigureMockMvc
 @SpringBootTest(properties = {
     "spring.security.user.password=test-operator",
-    "GATEWAY_ALLOWED_DESTINATIONS=https://receiver.example/hook"
+    "GATEWAY_ALLOWED_DESTINATIONS=https://receiver.example/hook,https://private.example/hook,https://unresolved.example/hook"
 })
 class M1IntegrationTest {
     @Container
@@ -64,6 +65,17 @@ class M1IntegrationTest {
 
     @TestConfiguration
     static class TestSigningKeys {
+        @Bean
+        @Primary
+        PublicDestinationDns fixtureDns() {
+            return new PublicDestinationDns(host -> switch (host) {
+                case "receiver.example" -> List.of(InetAddress.getByName("8.8.8.8"));
+                case "private.example" -> List.of(InetAddress.getByName("8.8.8.8"),
+                        InetAddress.getByName("127.0.0.1"));
+                default -> throw new UnknownHostException(host);
+            });
+        }
+
         @Bean
         @Primary
         SigningKeys fixtureSigningKeys() {
@@ -94,6 +106,18 @@ class M1IntegrationTest {
     @BeforeEach
     void clear() {
         jdbc.execute("TRUNCATE delivery_attempts, deliveries, events, endpoints");
+    }
+
+    @Test
+    void refusesAllowlistedEndpointsWithUnsafeOrUnresolvedDns() throws Exception {
+        for (String host : List.of("private.example", "unresolved.example")) {
+            var request = json.createObjectNode().put("url", "https://" + host + "/hook");
+            mvc.perform(post("/v1/endpoints").header(HttpHeaders.AUTHORIZATION, AUTH)
+                    .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(request)))
+                    .andExpect(status().isBadRequest());
+        }
+
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM endpoints", Long.class)).isZero();
     }
 
     @Test
@@ -359,7 +383,7 @@ class M1IntegrationTest {
             server.useHttps(serverTls.sslSocketFactory(), false);
             server.start(loopback, 0);
             // Route only the test's approved hostname to the in-process TLS receiver.
-            client = WebhookSender.clientBuilder().dns(host -> List.of(loopback))
+            client = WebhookSender.clientBuilder(host -> List.of(loopback))
                     .sslSocketFactory(clientTls.sslSocketFactory(), clientTls.trustManager())
                     .addInterceptor(chain -> chain.proceed(chain.request().newBuilder()
                             .url(chain.request().url().newBuilder().port(server.getPort()).build()).build()))

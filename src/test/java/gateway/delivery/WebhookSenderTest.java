@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import okio.Buffer;
 import org.junit.jupiter.api.Test;
 
@@ -15,7 +16,7 @@ class WebhookSenderTest {
     private static final String URL = "https://example.com/hook";
     private static final UUID ID = UUID.fromString("00000000-0000-0000-0000-000000000001");
     private final WebhookSender sender = new WebhookSender(URL,
-            new SigningKeys(ref -> Base64.getEncoder().encodeToString(new byte[32])));
+            new SigningKeys(ref -> Base64.getEncoder().encodeToString(new byte[32])), new PublicDestinationDns());
 
     @Test
     void signsAndSendsTheExactOriginalBytes() throws Exception {
@@ -46,20 +47,36 @@ class WebhookSenderTest {
     }
 
     @Test
+    void rejectsAChangedDnsAnswerBeforeOpeningAConnection() throws Exception {
+        var lookups = new AtomicInteger();
+        InetAddress publicAddress = InetAddress.getByName("8.8.8.8");
+        InetAddress privateAddress = InetAddress.getByName("127.0.0.1");
+        var dns = new PublicDestinationDns(host -> List.of(
+                lookups.getAndIncrement() == 0 ? publicAddress : privateAddress));
+        assertThat(dns.lookup("example.com")).containsExactly(publicAddress);
+
+        var guardedSender = new WebhookSender(URL,
+                new SigningKeys(ref -> Base64.getEncoder().encodeToString(new byte[32])), dns);
+        assertThatThrownBy(() -> guardedSender.send(ID, URL, SigningKeys.DEFAULT_REFERENCE, new byte[0]))
+                .isInstanceOf(PublicDestinationDns.BlockedDestination.class);
+        assertThat(lookups.get()).isEqualTo(2);
+    }
+
+    @Test
     void rejectsUnapprovedUrlsAndMixedDnsAnswers() throws Exception {
         for (String destination : List.of("https://example.com/other", "https://127.0.0.1/hook",
                 "http://example.com/hook", "https://example.com:8443/hook")) {
             assertThatThrownBy(() -> sender.request(ID, destination, SigningKeys.DEFAULT_REFERENCE, new byte[0], 0))
-                    .isInstanceOf(WebhookSender.BlockedDestination.class);
+                    .isInstanceOf(PublicDestinationDns.BlockedDestination.class);
         }
 
         InetAddress publicAddress = InetAddress.getByName("8.8.8.8");
-        assertThat(WebhookSender.checkedAddresses(List.of(publicAddress))).containsExactly(publicAddress);
+        assertThat(new PublicDestinationDns(host -> List.of(publicAddress)).lookup("example.com")).containsExactly(publicAddress);
         for (String address : List.of("127.0.0.1", "10.0.0.1", "169.254.169.254",
                 "::1", "::ffff:127.0.0.1", "fd00::1", "2001:db8::1")) {
             InetAddress blocked = InetAddress.getByName(address);
-            assertThatThrownBy(() -> WebhookSender.checkedAddresses(List.of(publicAddress, blocked)))
-                    .isInstanceOf(WebhookSender.BlockedDestination.class);
+            assertThatThrownBy(() -> new PublicDestinationDns(host -> List.of(publicAddress, blocked)).lookup("example.com"))
+                    .isInstanceOf(PublicDestinationDns.BlockedDestination.class);
         }
     }
 }

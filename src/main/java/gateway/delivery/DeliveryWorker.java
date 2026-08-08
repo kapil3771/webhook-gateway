@@ -56,7 +56,7 @@ class DeliveryWorker {
         int status;
         try {
             status = sender.send(claim.deliveryId(), destination.url(), destination.keyReference(), destination.payload());
-        } catch (WebhookSender.BlockedDestination ex) {
+        } catch (PublicDestinationDns.BlockedDestination ex) {
             results.markBlocked(claim);
             return;
         } catch (SigningKeys.Unavailable ex) {

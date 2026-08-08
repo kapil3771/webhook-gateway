@@ -2,14 +2,11 @@ package gateway.delivery;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
-import java.net.InetAddress;
 import java.net.Proxy;
-import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.time.Instant;
 import java.util.Base64;
-import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -35,14 +32,14 @@ class WebhookSender {
 
     private final long deadlineMillis;
 
-    WebhookSender(String destinations, SigningKeys keys) {
-        this(destinations, keys, clientBuilder().build(), TimeUnit.SECONDS.toMillis(CALL_TIMEOUT_SECONDS));
+    WebhookSender(String destinations, SigningKeys keys, PublicDestinationDns dns) {
+        this(destinations, keys, clientBuilder(dns).build(), TimeUnit.SECONDS.toMillis(CALL_TIMEOUT_SECONDS));
     }
 
-    static OkHttpClient.Builder clientBuilder() {
+    static OkHttpClient.Builder clientBuilder(Dns dns) {
         return new OkHttpClient.Builder()
                 .proxy(Proxy.NO_PROXY)
-                .dns(host -> checkedAddresses(Dns.SYSTEM.lookup(host)))
+                .dns(dns)
                 .followRedirects(false)
                 .followSslRedirects(false)
                 .retryOnConnectionFailure(false)
@@ -98,12 +95,12 @@ class WebhookSender {
 
     Request request(UUID deliveryId, String destination, String keyReference,
             byte[] payload, long timestamp)
-            throws BlockedDestination {
+            throws PublicDestinationDns.BlockedDestination {
         HttpUrl url;
         try {
             url = allowed.requireApproved(destination);
         } catch (IllegalArgumentException ex) {
-            throw new BlockedDestination();
+            throw new PublicDestinationDns.BlockedDestination();
         }
         // One-shot prevents HTTP follow-up logic from resending this POST.
         RequestBody body = new RequestBody() {
@@ -132,39 +129,4 @@ class WebhookSender {
         }
     }
 
-    static List<InetAddress> checkedAddresses(List<InetAddress> answers) throws BlockedDestination {
-        if (answers.isEmpty() || answers.stream().anyMatch(address -> !publicAddress(address))) {
-            throw new BlockedDestination();
-        }
-        return List.copyOf(answers);
-    }
-
-    private static boolean publicAddress(InetAddress address) {
-        byte[] bytes = address.getAddress();
-        int first = Byte.toUnsignedInt(bytes[0]);
-        int second = Byte.toUnsignedInt(bytes[1]);
-        int third = Byte.toUnsignedInt(bytes[2]);
-        if (bytes.length == 16) {
-            // Global unicast only. Exclude special-use 2001::/23, documentation and 6to4.
-            return (first & 0xe0) == 0x20
-                    && !(first == 0x20 && second == 1 && (third < 2
-                            || (third == 0x0d && bytes[3] == (byte) 0xb8)))
-                    && !(first == 0x20 && second == 2)
-                    && !(first == 0x3f && second == 0xff);
-        }
-        return first != 0 && first != 10 && first != 127 && first < 224
-                && !(first == 100 && second >= 64 && second <= 127)
-                && !(first == 169 && second == 254)
-                && !(first == 172 && second >= 16 && second <= 31)
-                && !(first == 192 && (second == 0 || second == 168
-                        || (second == 88 && third == 99)))
-                && !(first == 198 && (second == 18 || second == 19 || (second == 51 && third == 100)))
-                && !(first == 203 && second == 0 && third == 113);
-    }
-
-    static class BlockedDestination extends UnknownHostException {
-        BlockedDestination() {
-            super("Webhook destination is blocked by policy");
-        }
-    }
 }

@@ -3,7 +3,9 @@ package gateway.event;
 import static gateway.event.EventController.LOCAL_TENANT_ID;
 
 import gateway.delivery.DestinationAllowlist;
+import gateway.delivery.PublicDestinationDns;
 import gateway.delivery.SigningKeys;
+import java.net.UnknownHostException;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
@@ -40,11 +42,13 @@ class InspectionController {
     private final NamedParameterJdbcTemplate jdbc;
     private final DestinationAllowlist allowlist;
     private final SigningKeys signingKeys;
+    private final PublicDestinationDns dns;
 
-    InspectionController(NamedParameterJdbcTemplate jdbc, SigningKeys signingKeys,
+    InspectionController(NamedParameterJdbcTemplate jdbc, SigningKeys signingKeys, PublicDestinationDns dns,
             @Value("${GATEWAY_ALLOWED_DESTINATIONS:}") String destinations) {
         this.jdbc = jdbc;
         this.signingKeys = signingKeys;
+        this.dns = dns;
         this.allowlist = new DestinationAllowlist(destinations);
     }
 
@@ -69,8 +73,13 @@ class InspectionController {
         String keyReference = input.signingKeyRef() == null
                 ? SigningKeys.DEFAULT_REFERENCE : input.signingKeyRef();
         try {
-            url = allowlist.requireApproved(input.url()).toString();
+            var approved = allowlist.requireApproved(input.url());
             signingKeys.require(keyReference);
+            dns.lookup(approved.host());
+            url = approved.toString();
+        } catch (UnknownHostException ex) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Destination DNS must resolve to public addresses");
         } catch (IllegalArgumentException ex) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, ex.getMessage());
         }
