@@ -2,13 +2,16 @@ package gateway.delivery;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
@@ -17,6 +20,7 @@ import java.util.UUID;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import javax.crypto.Mac;
@@ -82,7 +86,7 @@ class M1IntegrationTest {
             return new SigningKeys(ref -> switch (ref) {
                 case SigningKeys.DEFAULT_REFERENCE -> Base64.getEncoder().encodeToString(KEY);
                 case OTHER_REFERENCE -> Base64.getEncoder().encodeToString(OTHER_KEY);
-                default -> null;
+                default -> ref.endsWith("_WEBHOOK") ? Base64.getEncoder().encodeToString(OTHER_KEY) : null;
             });
         }
     }
@@ -331,6 +335,126 @@ class M1IntegrationTest {
             assertThat(jdbc.queryForList("SELECT outcome FROM delivery_attempts ORDER BY attempt_no", String.class))
                     .containsExactly("unknown", "succeeded");
         }
+    }
+
+    @Test
+    void tenantKeysScopeEveryCustomerRouteAndCannotProvision() throws Exception {
+        String first = createTenant("First");
+        String second = createTenant("Second");
+        var firstKey = issueKey(first);
+        var secondKey = issueKey(second);
+        String firstAuth = "Bearer " + firstKey.get("key").asText();
+        String secondAuth = "Bearer " + secondKey.get("key").asText();
+        String secondEndpoint = provisionEndpoint(second, tenantSigningRef(second));
+        String firstEndpoint = provisionEndpoint(first, tenantSigningRef(first));
+        mvc.perform(post("/v1/operator/tenants/{id}/keys", second).header(HttpHeaders.AUTHORIZATION, firstAuth)
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isForbidden());
+        mvc.perform(post("/v1/endpoints").header(HttpHeaders.AUTHORIZATION, firstAuth)
+                        .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(Map.of("url", URL))))
+                .andExpect(status().isForbidden());
+        mvc.perform(post("/v1/operator/tenants/{id}/endpoints", first).header(HttpHeaders.AUTHORIZATION, AUTH)
+                        .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(
+                                Map.of("url", URL, "signingKeyRef", tenantSigningRef(second)))))
+                .andExpect(status().isBadRequest());
+
+        String firstEvent = tenantIngest(firstAuth, "1", second);
+        String secondEvent = tenantIngest(secondAuth, "2", first);
+        assertThat(tenantIngest(firstAuth, "1", second)).isEqualTo(firstEvent);
+        assertThat(firstEvent).isNotEqualTo(secondEvent);
+
+        var firstDelivery = claims.claimNext().orElseThrow();
+        var secondDelivery = claims.claimNext().orElseThrow();
+        results.markSucceeded(firstDelivery, 204);
+        results.markSucceeded(secondDelivery, 204);
+        UUID otherDelivery = jdbc.queryForObject("SELECT id FROM deliveries WHERE event_id = ?",
+                UUID.class, UUID.fromString(secondEvent));
+        UUID ownDelivery = jdbc.queryForObject("SELECT id FROM deliveries WHERE event_id = ?",
+                UUID.class, UUID.fromString(firstEvent));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM deliveries", Long.class)).isEqualTo(2L);
+        mvc.perform(get("/v1/events").header(HttpHeaders.AUTHORIZATION, firstAuth).param("tenantId", second))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].id").value(firstEvent));
+        mvc.perform(get("/v1/events/{id}", secondEvent).header(HttpHeaders.AUTHORIZATION, firstAuth))
+                .andExpect(status().isNotFound());
+        mvc.perform(get("/v1/endpoints").header(HttpHeaders.AUTHORIZATION, firstAuth))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].id").value(firstEndpoint));
+        mvc.perform(patch("/v1/endpoints/{id}", secondEndpoint).header(HttpHeaders.AUTHORIZATION, firstAuth)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"enabled\":false}"))
+                .andExpect(status().isNotFound());
+        mvc.perform(get("/v1/deliveries").header(HttpHeaders.AUTHORIZATION, firstAuth))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].id").value(ownDelivery.toString()));
+        mvc.perform(get("/v1/deliveries/{id}", otherDelivery).header(HttpHeaders.AUTHORIZATION, firstAuth))
+                .andExpect(status().isNotFound());
+        mvc.perform(get("/v1/deliveries/{id}/attempts", otherDelivery).header(HttpHeaders.AUTHORIZATION, firstAuth))
+                .andExpect(status().isNotFound());
+        mvc.perform(get("/v1/deliveries/{id}/attempts", ownDelivery).header(HttpHeaders.AUTHORIZATION, firstAuth))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].http_status").value(204));
+    }
+
+    @Test
+    void operatorIssuesDigestOnlyKeysAndCanRevokeThem() throws Exception {
+        String tenant = createTenant("Revocation");
+        String otherTenant = createTenant("Other");
+        mvc.perform(post("/v1/operator/tenants/{id}/keys", tenant).header(HttpHeaders.AUTHORIZATION, AUTH)
+                        .contentType(MediaType.TEXT_PLAIN).content("{}"))
+                .andExpect(status().isUnsupportedMediaType());
+        var issued = issueKey(tenant);
+        String token = issued.get("key").asText();
+        String id = issued.get("id").asText();
+        byte[] expectedDigest = MessageDigest.getInstance("SHA-256")
+                .digest(token.getBytes(StandardCharsets.US_ASCII));
+        assertThat(jdbc.queryForObject("SELECT key_digest FROM api_keys WHERE id = ?",
+                byte[].class, UUID.fromString(id))).containsExactly(expectedDigest);
+        mvc.perform(get("/v1/events").header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isOk());
+        mvc.perform(get("/v1/events").header(HttpHeaders.AUTHORIZATION, "Bearer wg_" + "A".repeat(43)))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(delete("/v1/operator/tenants/{tenant}/keys/{key}", otherTenant, id)
+                        .header(HttpHeaders.AUTHORIZATION, AUTH))
+                .andExpect(status().isNotFound());
+        mvc.perform(delete("/v1/operator/tenants/{tenant}/keys/{key}", tenant, id)
+                        .header(HttpHeaders.AUTHORIZATION, AUTH))
+                .andExpect(status().isNoContent());
+        mvc.perform(get("/v1/events").header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isUnauthorized());
+    }
+
+    private String createTenant(String name) throws Exception {
+        var result = mvc.perform(post("/v1/operator/tenants").header(HttpHeaders.AUTHORIZATION, AUTH)
+                        .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(Map.of("name", name))))
+                .andExpect(status().isCreated()).andReturn().getResponse();
+        return json.readTree(result.getContentAsString()).get("id").asText();
+    }
+
+    private JsonNode issueKey(String tenant) throws Exception {
+        var result = mvc.perform(post("/v1/operator/tenants/{id}/keys", tenant).header(HttpHeaders.AUTHORIZATION, AUTH)
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isCreated()).andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andReturn().getResponse();
+        return json.readTree(result.getContentAsString());
+    }
+
+    private String provisionEndpoint(String tenant, String keyReference) throws Exception {
+        var result = mvc.perform(post("/v1/operator/tenants/{id}/endpoints", tenant)
+                        .header(HttpHeaders.AUTHORIZATION, AUTH).contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of("url", URL, "signingKeyRef", keyReference))))
+                .andExpect(status().isCreated()).andReturn().getResponse();
+        return json.readTree(result.getContentAsString()).get("id").asText();
+    }
+
+    private String tenantIngest(String authorization, String payload, String wrongTenant) throws Exception {
+        var result = mvc.perform(post("/v1/events").header(HttpHeaders.AUTHORIZATION, authorization)
+                        .header("X-Tenant-Id", wrongTenant).header("Idempotency-Key", "shared-order")
+                        .contentType(MediaType.APPLICATION_JSON).content(payload))
+                .andExpect(status().isAccepted()).andReturn().getResponse();
+        return json.readTree(result.getContentAsString()).get("id").asText();
+    }
+
+    private static String tenantSigningRef(String tenant) {
+        return "GATEWAY_SIGNING_KEY_" + tenant.replace("-", "").toUpperCase(Locale.ROOT) + "_WEBHOOK";
     }
 
     private static boolean verifies(RecordedRequest request, byte[] payload, byte[] key) throws Exception {

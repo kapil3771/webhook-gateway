@@ -38,3 +38,18 @@ Inspect an event at `GET /v1/events/{id}` and a delivery's attempts at `GET /v1/
 Inspect dead letters with the `state=dead` filter and omit the filter to see all deliveries.
 
 Run the focused ingest and delivery tests with `mvn -Dtest=EventControllerTest,IngestTransactionTest,DeliveryRetryPolicyTest,DeliveryClaimTest,WebhookSenderTest,M1IntegrationTest test`. The end-to-end test uses an in-process TLS receiver and a PostgreSQL Testcontainer.
+
+## Tenant API keys
+
+The Basic-auth operator manages tenants on the loopback API. Use these routes to provision a tenant.
+
+| Method and path | Purpose |
+| --- | --- |
+| `POST /v1/operator/tenants` | Create a tenant with JSON such as `{"name":"Billing"}` |
+| `POST /v1/operator/tenants/{tenantId}/keys` | Send JSON `{}` to get a new key and its ID. Save the raw key when this response arrives. |
+| `POST /v1/operator/tenants/{tenantId}/endpoints` | Register an allowlisted HTTPS URL and its signing key reference |
+| `DELETE /v1/operator/tenants/{tenantId}/keys/{keyId}` | Revoke a key so subsequent requests get `401` |
+
+For a provisioned tenant, set an endpoint's signing key under `GATEWAY_SIGNING_KEY_<UPPERCASE_TENANT_UUID_WITHOUT_HYPHENS>_<ENDPOINT_NAME>` and pass that environment variable name as `signingKeyRef`. Keep the receiving endpoint's HMAC secret separate from the API key.
+
+Use `Authorization: Bearer <api-key>` on ingest and inspection requests. The gateway derives the tenant from the authenticated key. Keep the same `Idempotency-Key` when retrying the same request. The operator's Basic credentials still work for the local demo.

@@ -1,21 +1,30 @@
 package gateway;
 
+import gateway.security.TenantBearerFilter;
+import gateway.security.TenantKeys;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.www.BasicAuthenticationFilter;
 
 @Configuration
 class GatewaySecurity {
     @Bean
-    SecurityFilterChain apiSecurity(HttpSecurity http) throws Exception {
+    SecurityFilterChain apiSecurity(HttpSecurity http, TenantKeys keys) throws Exception {
         return http
-                .authorizeHttpRequests(requests -> requests.anyRequest().authenticated())
+                .authorizeHttpRequests(requests -> requests
+                        .requestMatchers("/v1/operator/**").hasRole("OPERATOR")
+                        .requestMatchers(HttpMethod.POST, "/v1/endpoints").hasRole("OPERATOR")
+                        .anyRequest().hasAnyRole("OPERATOR", "TENANT"))
+                .addFilterBefore(new TenantBearerFilter(keys), BasicAuthenticationFilter.class)
                 .httpBasic(Customizer.withDefaults())
                 .sessionManagement(sessions -> sessions.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-                .csrf(csrf -> csrf.ignoringRequestMatchers("/v1/events", "/v1/endpoints", "/v1/endpoints/*"))
+                .csrf(csrf -> csrf.ignoringRequestMatchers(
+                        "/v1/events", "/v1/endpoints", "/v1/endpoints/*", "/v1/operator/**"))
                 .build();
     }
 }

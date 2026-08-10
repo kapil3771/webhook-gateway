@@ -29,7 +29,9 @@ UUID primary keys, UTC `timestamptz`, and foreign keys throughout. M1 uses one s
 
 ## API
 
-All customer routes are under `/v1`. M1–M2 run in a private single-tenant environment with operator credentials from env. M3 derives tenant scope from the authenticated bearer key for every operation. Tenant-owned IDs outside that scope return 404. Lists use bounded cursor pagination.
+All customer routes are under `/v1`. A bearer API key determines the tenant for ingest and inspection. Tenant-owned IDs outside that scope return 404. Lists use bounded cursor pagination. The existing Basic-auth operator retains access to the seeded local tenant and can provision other tenants, issue or revoke their keys, and register approved destinations for them through `/v1/operator/tenants`. Bearer keys cannot use those operator routes.
+
+The operator receives a new API key once. PostgreSQL stores its SHA-256 digest, tenant, and revocation time. Authentication checks the database on each request. The separate webhook HMAC key for a provisioned tenant uses the prefix `GATEWAY_SIGNING_KEY_<TENANT_UUID_WITHOUT_HYPHENS_IN_UPPERCASE>_`. The operator supplies an endpoint-specific suffix and provisions that secret in the environment.
 
 | Route | Contract |
 | --- | --- |

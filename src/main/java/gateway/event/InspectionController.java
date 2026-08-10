@@ -1,13 +1,16 @@
 package gateway.event;
 
-import static gateway.event.EventController.LOCAL_TENANT_ID;
+import static gateway.security.TenantIdentity.LOCAL_TENANT_ID;
+import static gateway.security.TenantIdentity.requireTenant;
 
 import gateway.delivery.DestinationAllowlist;
 import gateway.delivery.PublicDestinationDns;
 import gateway.delivery.SigningKeys;
 import java.net.UnknownHostException;
+import java.security.Principal;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
@@ -53,25 +56,42 @@ class InspectionController {
     }
 
     @GetMapping("/events")
-    Page listEvents(@RequestParam(defaultValue = "25") int limit,
+    Page listEvents(Principal principal, @RequestParam(defaultValue = "25") int limit,
             @RequestParam(required = false) String cursor) {
         return page("SELECT id, created_at FROM events WHERE tenant_id = :tenant",
-                tenant(), cursor, limit);
+                tenant(requireTenant(principal)), cursor, limit);
     }
 
     @GetMapping(value = "/events/{id}", produces = MediaType.APPLICATION_JSON_VALUE)
-    byte[] getEvent(@PathVariable UUID id) {
+    byte[] getEvent(Principal principal, @PathVariable UUID id) {
         return jdbc.query("SELECT payload FROM events WHERE tenant_id = :tenant AND id = :id",
-                tenant().addValue("id", id), (row, index) -> row.getBytes("payload"))
+                tenant(requireTenant(principal)).addValue("id", id), (row, index) -> row.getBytes("payload"))
                 .stream().findFirst().orElseThrow(InspectionController::notFound);
     }
 
     @PostMapping(value = "/endpoints", consumes = MediaType.APPLICATION_JSON_VALUE)
     @ResponseStatus(HttpStatus.CREATED)
-    Map<String, Object> createEndpoint(@RequestBody RegisterEndpoint input) {
+    Map<String, Object> createEndpoint(Principal principal, @RequestBody RegisterEndpoint input) {
+        return registerEndpoint(requireTenant(principal), input);
+    }
+
+    @PostMapping(value = "/operator/tenants/{tenantId}/endpoints", consumes = MediaType.APPLICATION_JSON_VALUE)
+    @ResponseStatus(HttpStatus.CREATED)
+    Map<String, Object> createTenantEndpoint(@PathVariable UUID tenantId, @RequestBody RegisterEndpoint input) {
+        return registerEndpoint(tenantId, input);
+    }
+
+    private Map<String, Object> registerEndpoint(UUID tenantId, RegisterEndpoint input) {
         final String url;
         String keyReference = input.signingKeyRef() == null
                 ? SigningKeys.DEFAULT_REFERENCE : input.signingKeyRef();
+        String tenantKeyPrefix = SigningKeys.DEFAULT_REFERENCE + "_"
+                + tenantId.toString().replace("-", "").toUpperCase(Locale.ROOT) + "_";
+        if (tenantId.equals(LOCAL_TENANT_ID)
+                ? keyReference.matches("GATEWAY_SIGNING_KEY_[0-9A-F]{32}_.*")
+                : !keyReference.startsWith(tenantKeyPrefix)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Expected a signing key for this tenant");
+        }
         try {
             var approved = allowlist.requireApproved(input.url());
             signingKeys.require(keyReference);
@@ -85,31 +105,32 @@ class InspectionController {
         }
         return one("""
                 INSERT INTO endpoints (id, tenant_id, url, signing_key_ref)
-                VALUES (:id, :tenant, :url, :keyReference) RETURNING
-                """ + ENDPOINT, tenant().addValue("id", UUID.randomUUID()).addValue("url", url)
+                SELECT :id, id, :url, :keyReference FROM tenants WHERE id = :tenant
+                RETURNING
+                """ + ENDPOINT, tenant(tenantId).addValue("id", UUID.randomUUID()).addValue("url", url)
                         .addValue("keyReference", keyReference));
     }
 
     @GetMapping("/endpoints")
-    Page listEndpoints(@RequestParam(defaultValue = "25") int limit,
+    Page listEndpoints(Principal principal, @RequestParam(defaultValue = "25") int limit,
             @RequestParam(required = false) String cursor) {
         return page("SELECT " + ENDPOINT + " FROM endpoints WHERE tenant_id = :tenant",
-                tenant(), cursor, limit);
+                tenant(requireTenant(principal)), cursor, limit);
     }
 
     @PatchMapping(value = "/endpoints/{id}", consumes = MediaType.APPLICATION_JSON_VALUE)
-    Map<String, Object> setEndpointEnabled(@PathVariable UUID id, @RequestBody SetEndpoint input) {
+    Map<String, Object> setEndpointEnabled(Principal principal, @PathVariable UUID id, @RequestBody SetEndpoint input) {
         if (input.enabled() == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "enabled is required");
         }
         return one("""
                 UPDATE endpoints SET enabled = :enabled WHERE tenant_id = :tenant AND id = :id
                 RETURNING
-                """ + ENDPOINT, tenant().addValue("id", id).addValue("enabled", input.enabled()));
+                """ + ENDPOINT, tenant(requireTenant(principal)).addValue("id", id).addValue("enabled", input.enabled()));
     }
 
     @GetMapping("/deliveries")
-    Page listDeliveries(@RequestParam(defaultValue = "25") int limit,
+    Page listDeliveries(Principal principal, @RequestParam(defaultValue = "25") int limit,
             @RequestParam(required = false) String cursor,
             @RequestParam(required = false) UUID eventId,
             @RequestParam(required = false) String state) {
@@ -117,7 +138,7 @@ class InspectionController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown delivery state");
         }
         String sql = "SELECT " + DELIVERY + "FROM deliveries WHERE tenant_id = :tenant";
-        MapSqlParameterSource params = tenant();
+        MapSqlParameterSource params = tenant(requireTenant(principal));
         if (eventId != null) {
             sql += " AND event_id = :eventId";
             params.addValue("eventId", eventId);
@@ -130,24 +151,24 @@ class InspectionController {
     }
 
     @GetMapping("/deliveries/{id}")
-    Map<String, Object> getDelivery(@PathVariable UUID id) {
+    Map<String, Object> getDelivery(Principal principal, @PathVariable UUID id) {
         return one("SELECT " + DELIVERY + " FROM deliveries WHERE tenant_id = :tenant AND id = :id",
-                tenant().addValue("id", id));
+                tenant(requireTenant(principal)).addValue("id", id));
     }
 
     @GetMapping("/deliveries/{id}/attempts")
-    AttemptPage listAttempts(@PathVariable UUID id, @RequestParam(defaultValue = "25") int limit,
+    AttemptPage listAttempts(Principal principal, @PathVariable UUID id, @RequestParam(defaultValue = "25") int limit,
             @RequestParam(defaultValue = "0") int after) {
         checkLimit(limit);
         if (after < 0) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid attempt cursor");
         }
-        getDelivery(id);
+        getDelivery(principal, id);
         var rows = jdbc.queryForList("""
                 SELECT id, attempt_no, started_at, finished_at, outcome, http_status, error_code
                 FROM delivery_attempts WHERE tenant_id = :tenant AND delivery_id = :id AND attempt_no > :after
                 ORDER BY attempt_no LIMIT :fetch
-                """, tenant().addValue("id", id).addValue("after", after).addValue("fetch", limit + 1));
+                """, tenant(requireTenant(principal)).addValue("id", id).addValue("after", after).addValue("fetch", limit + 1));
         if (rows.size() <= limit) {
             return new AttemptPage(rows, null);
         }
@@ -171,8 +192,8 @@ class InspectionController {
         return jdbc.queryForList(sql, params).stream().findFirst().orElseThrow(InspectionController::notFound);
     }
 
-    private static MapSqlParameterSource tenant() {
-        return new MapSqlParameterSource("tenant", LOCAL_TENANT_ID);
+    private static MapSqlParameterSource tenant(UUID tenantId) {
+        return new MapSqlParameterSource("tenant", tenantId);
     }
 
     private static void checkLimit(int limit) {

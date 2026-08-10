@@ -8,24 +8,28 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import gateway.security.TenantIdentity;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
+import org.springframework.security.authentication.TestingAuthenticationToken;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 class EventControllerTest {
     private final IngestService ingest = mock(IngestService.class);
     private final MockMvc mvc = MockMvcBuilders
-            .standaloneSetup(new EventController(ingest, new ObjectMapper())).build();
+            .standaloneSetup(new EventController(ingest, new ObjectMapper()))
+            .defaultRequest(post("/v1/events").principal(new TestingAuthenticationToken("operator", null, "ROLE_OPERATOR")))
+            .build();
 
     @Test
     void acceptsExactBytesAtLimit() throws Exception {
         byte[] body = (" ".repeat(EventController.MAX_PAYLOAD_BYTES - 4) + "null")
                 .getBytes(StandardCharsets.UTF_8);
         UUID eventId = UUID.randomUUID();
-        when(ingest.accept(EventController.LOCAL_TENANT_ID, body)).thenReturn(eventId);
+        when(ingest.accept(TenantIdentity.LOCAL_TENANT_ID, body)).thenReturn(eventId);
 
         mvc.perform(post("/v1/events").contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().isAccepted())
@@ -36,7 +40,7 @@ class EventControllerTest {
     void acceptsAnIdempotencyKey() throws Exception {
         byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
         UUID eventId = UUID.randomUUID();
-        when(ingest.accept(EventController.LOCAL_TENANT_ID, body, "order-123")).thenReturn(eventId);
+        when(ingest.accept(TenantIdentity.LOCAL_TENANT_ID, body, "order-123")).thenReturn(eventId);
 
         mvc.perform(post("/v1/events").contentType(MediaType.APPLICATION_JSON).content(body)
                         .header("Idempotency-Key", "order-123"))

@@ -3,6 +3,7 @@ package gateway.event;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import gateway.security.TenantIdentity;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -29,7 +30,7 @@ class IngestTransactionTest {
     @Container
     static final PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17");
 
-    private static final UUID TENANT = EventController.LOCAL_TENANT_ID;
+    private static final UUID TENANT = TenantIdentity.LOCAL_TENANT_ID;
     private static final byte[] BODY = " { \"type\" : \"example\" } ".getBytes(StandardCharsets.UTF_8);
 
     @Autowired

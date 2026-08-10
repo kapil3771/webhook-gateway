@@ -3,6 +3,7 @@ package gateway.event;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectReader;
+import gateway.security.TenantIdentity;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -19,7 +20,6 @@ import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 class EventController {
-    static final UUID LOCAL_TENANT_ID = UUID.fromString("00000000-0000-0000-0000-000000000001");
     static final int MAX_PAYLOAD_BYTES = 256 * 1024;
 
     private final IngestService ingest;
@@ -47,15 +47,16 @@ class EventController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Expected UTF-8 JSON", ex);
         }
 
+        UUID tenantId = TenantIdentity.requireTenant(request.getUserPrincipal());
         var keys = Collections.list(request.getHeaders("Idempotency-Key"));
         if (keys.isEmpty()) {
-            return new AcceptedEvent(ingest.accept(LOCAL_TENANT_ID, payload));
+            return new AcceptedEvent(ingest.accept(tenantId, payload));
         }
         String key = keys.getFirst();
         if (keys.size() != 1 || key.contains(",") || !key.matches("[!-~]{1,128}")) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid Idempotency-Key");
         }
-        return new AcceptedEvent(ingest.accept(LOCAL_TENANT_ID, payload, key));
+        return new AcceptedEvent(ingest.accept(tenantId, payload, key));
     }
 
     record AcceptedEvent(UUID id) {}
