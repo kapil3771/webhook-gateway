@@ -12,6 +12,9 @@ import static org.mockito.Mockito.when;
 import java.net.SocketTimeoutException;
 
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -103,6 +106,7 @@ class DeliveryClaimTest {
                     AND next_attempt_at IS NOT NULL
                 """, Long.class, delivery)).isEqualTo(1L);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM delivery_attempts", Long.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT active_lease_token IS NULL FROM endpoints", Boolean.class)).isTrue();
     }
 
     @Test
@@ -283,6 +287,7 @@ class DeliveryClaimTest {
 
         for (int attempt = 2; attempt <= 6; attempt++) {
             jdbc.update("UPDATE deliveries SET next_attempt_at = now() WHERE id = ?", id);
+            makeEndpointDue(id);
             ClaimedDelivery claim = claims.claimNext().orElseThrow();
             assertThat(claim.deliveryId()).isEqualTo(id);
             assertThat(claim.leaseToken()).isNotEqualTo(first.leaseToken());
@@ -332,6 +337,112 @@ class DeliveryClaimTest {
         assertThat(jdbc.queryForObject("""
                 SELECT count(*) FROM delivery_attempts WHERE delivery_id = ? AND finished_at IS NULL
                 """, Long.class, id)).isEqualTo(1L);
+        assertThat(jdbc.queryForObject("SELECT active_lease_token FROM endpoints", UUID.class))
+                .isEqualTo(claim.leaseToken());
+    }
+
+    @Test
+    void workersShareOneEndpointSlotAndOtherEndpointsCanStillSend() throws Exception {
+        UUID first = pendingDelivery(60);
+        UUID second = anotherDelivery(first, 50);
+        var start = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var workerA = pool.submit(() -> {
+                start.await();
+                return claims.claimNext();
+            });
+            var workerB = pool.submit(() -> {
+                start.await();
+                return claims.claimNext();
+            });
+            start.countDown();
+            var a = workerA.get(5, TimeUnit.SECONDS);
+            var b = workerB.get(5, TimeUnit.SECONDS);
+            assertThat(a.isPresent()).isNotEqualTo(b.isPresent());
+            ClaimedDelivery active = a.orElseGet(b::orElseThrow);
+            UUID waiting = first.equals(active.deliveryId()) ? second : first;
+            assertThat(jdbc.queryForObject("SELECT attempt_count FROM deliveries WHERE id = ?", Integer.class, waiting))
+                    .isZero();
+
+            UUID other = pendingDelivery(30);
+            assertThat(claims.claimNext().orElseThrow().deliveryId()).isEqualTo(other);
+            results.markSucceeded(active, 204);
+            assertThat(claims.claimNext()).isEmpty();
+            makeEndpointDue(active.deliveryId());
+            jdbc.update("UPDATE deliveries SET next_attempt_at = now() WHERE id = ?", waiting);
+            assertThat(claims.claimNext().orElseThrow().deliveryId()).isEqualTo(waiting);
+        }
+    }
+
+    @Test
+    void thirdTransientFailureOpensCircuitAndOnlyOneTrialCanRun() {
+        UUID id = pendingDelivery(60);
+        for (int index = 0; index < 3; index++) {
+            assertThat(results.markHttpFailure(claims.claimNext().orElseThrow(), 503)).isTrue();
+            jdbc.update("UPDATE deliveries SET next_attempt_at = now() WHERE id = ?", id);
+            jdbc.update("UPDATE endpoints SET next_send_at = now()");
+        }
+
+        UUID waiting = anotherDelivery(id, 0);
+        assertThat(claims.claimNext()).isEmpty();
+        assertThat(jdbc.queryForObject("""
+                SELECT circuit_open_until > now() AND failure_streak = 3 FROM endpoints
+                """, Boolean.class)).isTrue();
+        makeEndpointDue(id);
+
+        ClaimedDelivery trial = claims.claimNext().orElseThrow();
+        UUID other = trial.deliveryId().equals(id) ? waiting : id;
+        assertThat(claims.claimNext()).isEmpty();
+        assertThat(results.markTransportUnknown(trial)).isTrue();
+        assertThat(claims.claimNext()).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT circuit_open_until > now() FROM endpoints", Boolean.class)).isTrue();
+
+        makeEndpointDue(id);
+        jdbc.update("UPDATE deliveries SET next_attempt_at = now() WHERE id = ?", other);
+        assertThat(results.markSucceeded(claims.claimNext().orElseThrow(), 204)).isTrue();
+        assertThat(jdbc.queryForObject("""
+                SELECT circuit_open_until IS NULL AND failure_streak = 0 AND active_lease_token IS NULL FROM endpoints
+                """, Boolean.class)).isTrue();
+    }
+
+    @Test
+    void recoveryReleasesAbandonedTrialAndRestartsCooldown() {
+        UUID id = pendingDelivery(30);
+        jdbc.execute("""
+                UPDATE endpoints SET failure_streak = 3, circuit_open_until = now() - interval '1 second'
+                """);
+        ClaimedDelivery expired = claims.claimNext().orElseThrow();
+        expire(id);
+        recovery.recoverExpired();
+
+        assertThat(jdbc.queryForObject("""
+                SELECT active_lease_token IS NULL AND circuit_open_until > now() FROM endpoints
+                """, Boolean.class)).isTrue();
+        assertThat(results.markSucceeded(expired, 204)).isFalse();
+        assertThat(claims.claimNext()).isEmpty();
+        makeEndpointDue(id);
+        jdbc.update("UPDATE deliveries SET next_attempt_at = now() WHERE id = ?", id);
+        assertThat(claims.claimNext().orElseThrow().leaseToken()).isNotEqualTo(expired.leaseToken());
+    }
+
+    private void makeEndpointDue(UUID deliveryId) {
+        jdbc.update("""
+                UPDATE endpoints SET next_send_at = now(),
+                    circuit_open_until = CASE WHEN circuit_open_until IS NOT NULL THEN now() END
+                WHERE id = (SELECT endpoint_id FROM deliveries WHERE id = ?)
+                """, deliveryId);
+    }
+
+    private UUID anotherDelivery(UUID existing, int secondsOverdue) {
+        UUID event = UUID.randomUUID();
+        UUID delivery = UUID.randomUUID();
+        jdbc.update("INSERT INTO events (id, tenant_id, payload) VALUES (?, ?, ?)", event, TENANT, new byte[]{'1'});
+        jdbc.update("""
+                INSERT INTO deliveries (id, tenant_id, event_id, endpoint_id, next_attempt_at)
+                SELECT ?, tenant_id, ?, endpoint_id, now() - ? * interval '1 second'
+                FROM deliveries WHERE id = ?
+                """, delivery, event, secondsOverdue, existing);
+        return delivery;
     }
 
     private void expire(UUID id) {

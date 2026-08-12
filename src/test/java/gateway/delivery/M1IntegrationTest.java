@@ -186,6 +186,7 @@ class M1IntegrationTest {
                     .contentType(MediaType.APPLICATION_JSON).content("{\"enabled\":false}"))
                     .andExpect(status().isOk()).andExpect(jsonPath("$.enabled").value(false));
             jdbc.execute("UPDATE deliveries SET next_attempt_at = now()");
+            jdbc.execute("UPDATE endpoints SET next_send_at = now()");
             assertThat(jdbc.queryForObject("SELECT outcome FROM delivery_attempts", String.class))
                     .isEqualTo("unknown");
             // The canceled client can still be unwinding. Use a fresh one for the next poll.
@@ -210,6 +211,7 @@ class M1IntegrationTest {
             assertThat(receiver.server.getRequestCount()).isEqualTo(1);
 
             jdbc.execute("UPDATE deliveries SET next_attempt_at = now()");
+            jdbc.execute("UPDATE endpoints SET next_send_at = now()");
             worker(receiver, 5000).poll();
             var second = receiver.server.takeRequest(1, TimeUnit.SECONDS);
             assertThat(second).isNotNull();
@@ -324,6 +326,7 @@ class M1IntegrationTest {
             assertThat(jdbc.queryForObject("SELECT outcome FROM delivery_attempts", String.class))
                     .isEqualTo("unknown");
             jdbc.execute("UPDATE deliveries SET next_attempt_at = now()");
+            jdbc.execute("UPDATE endpoints SET next_send_at = now()");
             worker(receiver, 5000).poll();
 
             var retry = receiver.server.takeRequest(1, TimeUnit.SECONDS);

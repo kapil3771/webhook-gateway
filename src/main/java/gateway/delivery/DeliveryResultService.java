@@ -8,9 +8,11 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class DeliveryResultService {
     private final JdbcTemplate jdbc;
+    private final EndpointDeliveryControls controls;
 
-    DeliveryResultService(JdbcTemplate jdbc) {
+    DeliveryResultService(JdbcTemplate jdbc, EndpointDeliveryControls controls) {
         this.jdbc = jdbc;
+        this.controls = controls;
     }
 
     /** Returns true if the success was saved, false if the result was stale. */
@@ -81,6 +83,7 @@ public class DeliveryResultService {
             throw new IllegalStateException("Missing open attempt " + attemptNo + " for delivery " + deliveryId);
         }
 
+        controls.finish(deliveryId, retryable, httpStatus != null && !retryable);
         jdbc.update("""
                 UPDATE deliveries
                 SET state = ?, last_error_code = ?,
