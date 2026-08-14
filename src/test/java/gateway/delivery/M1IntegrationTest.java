@@ -47,6 +47,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -73,7 +74,7 @@ class M1IntegrationTest {
         @Primary
         PublicDestinationDns fixtureDns() {
             return new PublicDestinationDns(host -> switch (host) {
-                case "receiver.example" -> List.of(InetAddress.getByName("8.8.8.8"));
+                case "receiver.example", "customer.example" -> List.of(InetAddress.getByName("8.8.8.8"));
                 case "private.example" -> List.of(InetAddress.getByName("8.8.8.8"),
                         InetAddress.getByName("127.0.0.1"));
                 default -> throw new UnknownHostException(host);
@@ -355,7 +356,7 @@ class M1IntegrationTest {
                 .andExpect(status().isForbidden());
         mvc.perform(post("/v1/endpoints").header(HttpHeaders.AUTHORIZATION, firstAuth)
                         .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(Map.of("url", URL))))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isBadRequest());
         mvc.perform(post("/v1/operator/tenants/{id}/endpoints", first).header(HttpHeaders.AUTHORIZATION, AUTH)
                         .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(
                                 Map.of("url", URL, "signingKeyRef", tenantSigningRef(second)))))
@@ -423,6 +424,77 @@ class M1IntegrationTest {
                 .andExpect(status().isNoContent());
         mvc.perform(get("/v1/events").header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
                 .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void tenantRegistersPublicDestinationAndCannotReuseOrBorrowSigningReference() throws Exception {
+        String tenant = createTenant("Self service");
+        String other = createTenant("Other namespace");
+        String auth = "Bearer " + issueKey(tenant).get("key").asText();
+        String reference = selfServiceSigningRef(tenant);
+        String url = "https://customer.example/hook";
+
+        mvc.perform(customerRegistration(auth, url, selfServiceSigningRef(other)))
+                .andExpect(status().isBadRequest());
+        for (String unsafe : List.of("http://customer.example/hook", "https://customer.example:8443/hook",
+                "https://private.example/hook", "https://unresolved.example/hook")) {
+            mvc.perform(customerRegistration(auth, unsafe, reference)).andExpect(status().isBadRequest());
+        }
+        mvc.perform(post("/v1/operator/tenants/{id}/endpoints", tenant).header(HttpHeaders.AUTHORIZATION, AUTH)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of("url", URL, "signingKeyRef", reference))))
+                .andExpect(status().isBadRequest());
+        mvc.perform(customerRegistration(auth, url, reference).header("X-Tenant-Id", other))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.url").value(url));
+        mvc.perform(customerRegistration(auth, "https://customer.example/other", reference))
+                .andExpect(status().isConflict());
+
+        assertThat(jdbc.queryForObject("""
+                SELECT customer_managed AND tenant_id = CAST(? AS uuid) FROM endpoints
+                """, Boolean.class, tenant)).isTrue();
+        tenantIngest(auth, "1", other);
+        try (var receiver = new TlsReceiver()) {
+            receiver.server.enqueue(new MockResponse().setResponseCode(307)
+                    .addHeader("Location", "https://customer.example/other"));
+            receiver.server.enqueue(new MockResponse().setResponseCode(204));
+
+            worker(receiver, 5000).poll();
+
+            var received = receiver.server.takeRequest(1, TimeUnit.SECONDS);
+            assertThat(received).isNotNull();
+            assertThat(received.getHandshake()).isNotNull();
+            assertThat(received.getPath()).isEqualTo("/hook");
+            assertThat(verifies(received, received.getBody().readByteArray(), OTHER_KEY)).isTrue();
+            assertThat(receiver.server.getRequestCount()).isEqualTo(1);
+            assertThat(jdbc.queryForObject("SELECT state FROM deliveries", String.class)).isEqualTo("dead");
+        }
+    }
+
+    @Test
+    void customerDestinationIsBlockedIfDialTimeDnsIsNoLongerPublic() throws Exception {
+        String tenant = createTenant("Changing DNS");
+        String auth = "Bearer " + issueKey(tenant).get("key").asText();
+        mvc.perform(customerRegistration(auth, "https://customer.example/hook", selfServiceSigningRef(tenant)))
+                .andExpect(status().isCreated());
+        tenantIngest(auth, "1", tenant);
+        var changedDns = new PublicDestinationDns(host -> List.of(InetAddress.getByName("127.0.0.1")));
+        var sender = new WebhookSender(URL, signingKeys, changedDns);
+        new DeliveryWorker(claims, results, recovery, jdbc, sender).poll();
+
+        assertThat(jdbc.queryForObject("SELECT state FROM deliveries", String.class)).isEqualTo("dead");
+        assertThat(jdbc.queryForObject("SELECT error_code FROM delivery_attempts", String.class))
+                .isEqualTo("destination_blocked");
+    }
+
+    private MockHttpServletRequestBuilder customerRegistration(
+            String authorization, String url, String reference) throws Exception {
+        return post("/v1/endpoints").header(HttpHeaders.AUTHORIZATION, authorization)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(Map.of("url", url, "signingKeyRef", reference)));
+    }
+
+    private static String selfServiceSigningRef(String tenant) {
+        return tenantSigningRef(tenant).replace("_WEBHOOK", "_SELF_WEBHOOK");
     }
 
     private String createTenant(String name) throws Exception {
@@ -503,7 +575,8 @@ class M1IntegrationTest {
         final OkHttpClient client;
 
         TlsReceiver() throws Exception {
-            var certificate = new HeldCertificate.Builder().addSubjectAlternativeName("receiver.example").build();
+            var certificate = new HeldCertificate.Builder().addSubjectAlternativeName("receiver.example")
+                    .addSubjectAlternativeName("customer.example").build();
             var serverTls = new HandshakeCertificates.Builder().heldCertificate(certificate).build();
             var clientTls = new HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate()).build();
             var loopback = InetAddress.getByName("127.0.0.1");

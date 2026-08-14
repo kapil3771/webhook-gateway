@@ -9,6 +9,12 @@ import org.springframework.web.server.ResponseStatusException;
 public record TenantIdentity(UUID id) {
     public static final UUID LOCAL_TENANT_ID = UUID.fromString("00000000-0000-0000-0000-000000000001");
 
+    public static boolean isTenantKey(Principal principal) {
+        return principal instanceof Authentication authentication
+                && authentication.isAuthenticated()
+                && authentication.getPrincipal() instanceof TenantIdentity;
+    }
+
     public static UUID requireTenant(Principal principal) {
         if (principal instanceof Authentication authentication && authentication.isAuthenticated()) {
             if (authentication.getPrincipal() instanceof TenantIdentity tenant) {

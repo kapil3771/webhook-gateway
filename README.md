@@ -53,3 +53,16 @@ The Basic-auth operator manages tenants on the loopback API. Use these routes to
 For a provisioned tenant, set an endpoint's signing key under `GATEWAY_SIGNING_KEY_<UPPERCASE_TENANT_UUID_WITHOUT_HYPHENS>_<ENDPOINT_NAME>` and pass that environment variable name as `signingKeyRef`. Keep the receiving endpoint's HMAC secret separate from the API key.
 
 Use `Authorization: Bearer <api-key>` on ingest and inspection requests. The gateway derives the tenant from the authenticated key. Keep the same `Idempotency-Key` when retrying the same request. The operator's Basic credentials still work for the local demo.
+
+## Register a customer-managed endpoint
+
+Have the operator provision an endpoint signing secret under `GATEWAY_SIGNING_KEY_<UPPERCASE_TENANT_UUID_WITHOUT_HYPHENS>_SELF_<ENDPOINT_NAME>`. Send the reference name and destination using the tenant's API key. Use a public HTTPS hostname on port 443.
+
+```sh
+curl -fsS http://127.0.0.1:8080/v1/endpoints \
+  -H "Authorization: Bearer ${TENANT_API_KEY}" \
+  -H 'Content-Type: application/json' \
+  -d '{"url":"https://your-public-receiver.example/hook","signingKeyRef":"GATEWAY_SIGNING_KEY_<TENANT>_SELF_BILLING"}'
+```
+
+Replace the example reference with the exact provisioned name. A reference already bound to an endpoint returns `409`. To change a URL, disable the old endpoint and register a new one with a fresh reference. Operator-registered endpoints still use the operator allowlist.

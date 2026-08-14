@@ -17,7 +17,7 @@ UUID primary keys, UTC `timestamptz`, and foreign keys throughout. M1 uses one s
 | Table | Fields and constraints |
 | --- | --- |
 | `tenants` | `id`, `name`, `created_at` |
-| `endpoints` | `id`, `tenant_id`, `url`, `enabled`, `signing_key_ref`, `created_at`. URL is immutable. Disable and create a new endpoint to change it. |
+| `endpoints` | `id`, `tenant_id`, `url`, `enabled`, `signing_key_ref`, `customer_managed`, `created_at`. URL is immutable. Disable and create a new endpoint to change it. |
 | `events` | `id`, `tenant_id`, `payload bytea`, `created_at`. M2 adds nullable `idempotency_key`, with a partial unique index on `(tenant_id, idempotency_key)` where the key exists. |
 | `deliveries` | `id`, `tenant_id`, `event_id`, `endpoint_id`, `state`, `attempt_count`, `next_attempt_at`, `lease_token`, `lease_until`, `last_error_code`, `created_at`, `updated_at`. M4 adds nullable `replay_of_delivery_id`, linked within the tenant. |
 | `delivery_attempts` | `id`, `tenant_id`, `delivery_id`, `attempt_no`, `started_at`, `finished_at`, `outcome`, `http_status`, `error_code`. Unique `(delivery_id, attempt_no)`. |
@@ -29,7 +29,7 @@ UUID primary keys, UTC `timestamptz`, and foreign keys throughout. M1 uses one s
 
 ## API
 
-All customer routes are under `/v1`. A bearer API key determines the tenant for ingest and inspection. Tenant-owned IDs outside that scope return 404. Lists use bounded cursor pagination. The existing Basic-auth operator retains access to the seeded local tenant and can provision other tenants, issue or revoke their keys, and register approved destinations for them through `/v1/operator/tenants`. Bearer keys cannot use those operator routes.
+All customer routes are under `/v1`. A bearer API key determines the tenant for ingest, endpoint registration, and inspection. Tenant-owned IDs outside that scope return 404. Lists use bounded cursor pagination. The existing Basic-auth operator retains access to the seeded local tenant and can provision other tenants, issue or revoke their keys, and register approved destinations for them through `/v1/operator/tenants`. Bearer keys cannot use those operator routes.
 
 The operator receives a new API key once. PostgreSQL stores its SHA-256 digest, tenant, and revocation time. Authentication checks the database on each request. The separate webhook HMAC key for a provisioned tenant uses the prefix `GATEWAY_SIGNING_KEY_<TENANT_UUID_WITHOUT_HYPHENS_IN_UPPERCASE>_`. The operator supplies an endpoint-specific suffix and provisions that secret in the environment.
 
@@ -67,7 +67,9 @@ M2 adds optional `Idempotency-Key` to `POST /events`. The header accepts one key
 - **Signing.** Sign every real outbound attempt. M1 uses the same HMAC-SHA256 contract with a single operator-configured endpoint key. M2 adds per-endpoint env key references and verification tests. Send `Webhook-Id` (delivery UUID), `Webhook-Timestamp` (Unix seconds), and `Webhook-Signature` (`v1,<base64 MAC>`). Sign the delivery ID, dot, timestamp, dot, and exact transmitted bytes. Receivers verify against raw bytes with a constant-time comparison, enforce a timestamp window, and deduplicate by delivery ID. A replay gets a new delivery ID. Secrets come from environment variables.
 - **CLI.** Use WSS and a bearer header. An after-commit notification feeds connected clients from the API process in M4. Use a bounded buffer, disconnect slow clients, and show a gap on reconnect. The Python process posts the frame payload to a locally chosen loopback URL with a deadline and redirects disabled. The gateway never connects to a developer's localhost.
 
-Endpoint registration now checks DNS using the same public-address policy as the outbound HTTP client. The operator allowlist still limits registration during the single-tenant phase. Each new connection uses addresses checked by the outbound resolver.
+Endpoint registration checks DNS using the same public-address policy as the outbound HTTP client. Operator registrations and existing endpoints use the operator allowlist. Bearer-authenticated registrations can choose a public HTTPS hostname on port 443. Each new connection uses addresses checked by the outbound resolver. Keep outbound network restrictions in place for deployment.
+
+For customer registration, the operator preprovisions a tenant-owned `GATEWAY_SIGNING_KEY_<UPPERCASE_TENANT_UUID_WITHOUT_HYPHENS>_SELF_<ENDPOINT_NAME>` environment variable. The tenant sends the reference name. PostgreSQL binds each customer reference to at most one endpoint. The destination URL stays immutable. To change destinations, disable the old endpoint and register a new one with a fresh reference.
 
 ### Enable the sender
 
@@ -90,7 +92,7 @@ Polling starts disabled. In a private environment, enable it after configuring t
 
 - [x] **M1 · End to end.** In a private environment, Java 21 and Flyway-backed Postgres accept a JSON event and deliver a signed request to an approved receiver. Testcontainers verifies atomic rollback, a slow/timeout receiver, simultaneous claims, and lease recovery.
 - [x] **M2 · Reliability.** Bounded retry with jitter, dead-letter inspection, tenant-scoped idempotency, and per-endpoint signing work. Tests cover concurrent duplicates, changed payload under the same key, tampered signatures, and the crash window after receiver acceptance through an injected result-commit failure.
-- [ ] **M3 · Protection.** Customer endpoint registration is gated by safe egress. Per-endpoint limits and circuit transitions hold across workers. API keys can be revoked and tenant boundaries hold. Tests cover unsafe address rejection, DNS changes, redirects, concurrent rate limits, and cross-tenant access.
+- [x] **M3 · Protection.** Customer endpoint registration is gated by safe egress. Per-endpoint limits and circuit transitions hold across workers. API keys can be revoked and tenant boundaries hold. Tests cover unsafe address rejection, DNS changes, redirects, concurrent rate limits, and cross-tenant access.
 - [ ] **M4 · Dashboard, replay, CLI.** Dashboard shows deliveries and attempts and triggers authorized replay. The Python CLI forwards live tenant events over WSS to loopback. Tests cover replay during an active delivery, wrong-tenant stream auth, and slow or disconnected clients.
 - [ ] **M5 · Deployment.** VM runs Compose behind Caddy HTTPS with persistent Postgres volumes and env-injected secrets. Monitor queue depth, oldest due job, attempt outcomes and latency. Verify a restore from backup and run one outage/restart smoke test.
 - [ ] **M6 · Proof.** k6 records throughput, p95 ingest latency, and backlog drain against a documented workload and VM size. Run targeted overload and failure scenarios, verify accepted events reconcile to delivery records, and publish reproducible commands and an architecture diagram in the README.

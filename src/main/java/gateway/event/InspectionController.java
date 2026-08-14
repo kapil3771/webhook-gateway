@@ -1,6 +1,7 @@
 package gateway.event;
 
 import static gateway.security.TenantIdentity.LOCAL_TENANT_ID;
+import static gateway.security.TenantIdentity.isTenantKey;
 import static gateway.security.TenantIdentity.requireTenant;
 
 import gateway.delivery.DestinationAllowlist;
@@ -72,28 +73,39 @@ class InspectionController {
     @PostMapping(value = "/endpoints", consumes = MediaType.APPLICATION_JSON_VALUE)
     @ResponseStatus(HttpStatus.CREATED)
     Map<String, Object> createEndpoint(Principal principal, @RequestBody RegisterEndpoint input) {
-        return registerEndpoint(requireTenant(principal), input);
+        return registerEndpoint(requireTenant(principal), input, isTenantKey(principal));
     }
 
     @PostMapping(value = "/operator/tenants/{tenantId}/endpoints", consumes = MediaType.APPLICATION_JSON_VALUE)
     @ResponseStatus(HttpStatus.CREATED)
     Map<String, Object> createTenantEndpoint(@PathVariable UUID tenantId, @RequestBody RegisterEndpoint input) {
-        return registerEndpoint(tenantId, input);
+        return registerEndpoint(tenantId, input, false);
     }
 
-    private Map<String, Object> registerEndpoint(UUID tenantId, RegisterEndpoint input) {
+    private Map<String, Object> registerEndpoint(UUID tenantId, RegisterEndpoint input, boolean customerManaged) {
         final String url;
         String keyReference = input.signingKeyRef() == null
                 ? SigningKeys.DEFAULT_REFERENCE : input.signingKeyRef();
         String tenantKeyPrefix = SigningKeys.DEFAULT_REFERENCE + "_"
                 + tenantId.toString().replace("-", "").toUpperCase(Locale.ROOT) + "_";
-        if (tenantId.equals(LOCAL_TENANT_ID)
-                ? keyReference.matches("GATEWAY_SIGNING_KEY_[0-9A-F]{32}_.*")
-                : !keyReference.startsWith(tenantKeyPrefix)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Expected a signing key for this tenant");
+        String customerPrefix = tenantKeyPrefix + "SELF_";
+        boolean validReference;
+        if (customerManaged) {
+            validReference = keyReference.startsWith(customerPrefix)
+                    && keyReference.length() > customerPrefix.length();
+        } else {
+            boolean reservedForCustomers = keyReference.matches("GATEWAY_SIGNING_KEY_[0-9A-F]{32}_SELF_.*");
+            boolean belongsToTenant = tenantId.equals(LOCAL_TENANT_ID)
+                    ? !keyReference.matches("GATEWAY_SIGNING_KEY_[0-9A-F]{32}_.*")
+                    : keyReference.startsWith(tenantKeyPrefix);
+            validReference = !reservedForCustomers && belongsToTenant;
+        }
+        if (!validReference) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Expected a signing key for this tenant and registration method");
         }
         try {
-            var approved = allowlist.requireApproved(input.url());
+            var approved = customerManaged ? DestinationAllowlist.requireHttps(input.url())
+                    : allowlist.requireApproved(input.url());
             signingKeys.require(keyReference);
             dns.lookup(approved.host());
             url = approved.toString();
@@ -103,12 +115,19 @@ class InspectionController {
         } catch (IllegalArgumentException ex) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, ex.getMessage());
         }
-        return one("""
-                INSERT INTO endpoints (id, tenant_id, url, signing_key_ref)
-                SELECT :id, id, :url, :keyReference FROM tenants WHERE id = :tenant
+        var rows = jdbc.queryForList("""
+                INSERT INTO endpoints (id, tenant_id, url, signing_key_ref, customer_managed)
+                SELECT :id, id, :url, :keyReference, :customerManaged FROM tenants WHERE id = :tenant
+                    AND (NOT :customerManaged OR NOT EXISTS (
+                        SELECT 1 FROM endpoints WHERE signing_key_ref = :keyReference
+                    ))
+                ON CONFLICT (signing_key_ref) WHERE customer_managed DO NOTHING
                 RETURNING
                 """ + ENDPOINT, tenant(tenantId).addValue("id", UUID.randomUUID()).addValue("url", url)
-                        .addValue("keyReference", keyReference));
+                        .addValue("keyReference", keyReference).addValue("customerManaged", customerManaged));
+        return rows.stream().findFirst().orElseThrow(() -> customerManaged
+                ? new ResponseStatusException(HttpStatus.CONFLICT, "Signing key is already bound to an endpoint")
+                : notFound());
     }
 
     @GetMapping("/endpoints")

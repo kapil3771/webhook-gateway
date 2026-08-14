@@ -58,8 +58,10 @@ class WebhookSender {
         return client.dispatcher().runningCallsCount() != 0;
     }
 
-    int send(UUID deliveryId, String destination, String keyReference, byte[] payload) throws IOException {
-        Request request = request(deliveryId, destination, keyReference, payload, Instant.now().getEpochSecond());
+    int send(UUID deliveryId, String destination, String keyReference, boolean customerManaged,
+            byte[] payload) throws IOException {
+        Request request = request(deliveryId, destination, keyReference, customerManaged,
+                payload, Instant.now().getEpochSecond());
         Call call = client.newCall(request);
         var result = new CompletableFuture<Integer>();
         call.enqueue(new Callback() {
@@ -94,11 +96,12 @@ class WebhookSender {
     }
 
     Request request(UUID deliveryId, String destination, String keyReference,
-            byte[] payload, long timestamp)
+            boolean customerManaged, byte[] payload, long timestamp)
             throws PublicDestinationDns.BlockedDestination {
         HttpUrl url;
         try {
-            url = allowed.requireApproved(destination);
+            url = customerManaged ? DestinationAllowlist.requireHttps(destination)
+                    : allowed.requireApproved(destination);
         } catch (IllegalArgumentException ex) {
             throw new PublicDestinationDns.BlockedDestination();
         }

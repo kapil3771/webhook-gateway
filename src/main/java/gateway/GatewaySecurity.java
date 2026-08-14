@@ -4,7 +4,6 @@ import gateway.security.TenantBearerFilter;
 import gateway.security.TenantKeys;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.http.HttpMethod;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
@@ -18,7 +17,6 @@ class GatewaySecurity {
         return http
                 .authorizeHttpRequests(requests -> requests
                         .requestMatchers("/v1/operator/**").hasRole("OPERATOR")
-                        .requestMatchers(HttpMethod.POST, "/v1/endpoints").hasRole("OPERATOR")
                         .anyRequest().hasAnyRole("OPERATOR", "TENANT"))
                 .addFilterBefore(new TenantBearerFilter(keys), BasicAuthenticationFilter.class)
                 .httpBasic(Customizer.withDefaults())

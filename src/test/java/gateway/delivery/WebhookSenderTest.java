@@ -21,7 +21,7 @@ class WebhookSenderTest {
     @Test
     void signsAndSendsTheExactOriginalBytes() throws Exception {
         byte[] payload = " { \"x\": 1 } ".getBytes(StandardCharsets.UTF_8);
-        var request = sender.request(ID, URL, SigningKeys.DEFAULT_REFERENCE, payload, 1700000000L);
+        var request = sender.request(ID, URL, SigningKeys.DEFAULT_REFERENCE, false, payload, 1700000000L);
         var body = new Buffer();
         request.body().writeTo(body);
 
@@ -57,7 +57,7 @@ class WebhookSenderTest {
 
         var guardedSender = new WebhookSender(URL,
                 new SigningKeys(ref -> Base64.getEncoder().encodeToString(new byte[32])), dns);
-        assertThatThrownBy(() -> guardedSender.send(ID, URL, SigningKeys.DEFAULT_REFERENCE, new byte[0]))
+        assertThatThrownBy(() -> guardedSender.send(ID, URL, SigningKeys.DEFAULT_REFERENCE, false, new byte[0]))
                 .isInstanceOf(PublicDestinationDns.BlockedDestination.class);
         assertThat(lookups.get()).isEqualTo(2);
     }
@@ -66,7 +66,7 @@ class WebhookSenderTest {
     void rejectsUnapprovedUrlsAndMixedDnsAnswers() throws Exception {
         for (String destination : List.of("https://example.com/other", "https://127.0.0.1/hook",
                 "http://example.com/hook", "https://example.com:8443/hook")) {
-            assertThatThrownBy(() -> sender.request(ID, destination, SigningKeys.DEFAULT_REFERENCE, new byte[0], 0))
+            assertThatThrownBy(() -> sender.request(ID, destination, SigningKeys.DEFAULT_REFERENCE, false, new byte[0], 0))
                     .isInstanceOf(PublicDestinationDns.BlockedDestination.class);
         }
 
