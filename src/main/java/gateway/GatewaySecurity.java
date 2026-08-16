@@ -4,6 +4,7 @@ import gateway.security.TenantBearerFilter;
 import gateway.security.TenantKeys;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
@@ -16,6 +17,8 @@ class GatewaySecurity {
     SecurityFilterChain apiSecurity(HttpSecurity http, TenantKeys keys) throws Exception {
         return http
                 .authorizeHttpRequests(requests -> requests
+                        .requestMatchers(HttpMethod.GET, "/dashboard/index.html", "/dashboard/dashboard.css",
+                                "/dashboard/dashboard.js").permitAll()
                         .requestMatchers("/v1/operator/**").hasRole("OPERATOR")
                         .anyRequest().hasAnyRole("OPERATOR", "TENANT"))
                 .addFilterBefore(new TenantBearerFilter(keys), BasicAuthenticationFilter.class)

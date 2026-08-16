@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+    <title>Deliveries | Webhook Gateway</title>
+    <link rel="stylesheet" href="/dashboard/dashboard.css">
+    <script src="/dashboard/dashboard.js" defer></script>
+</head>
+<body>
+    <header class="masthead">
+        <div class="page masthead-inner">
+            <span class="brand">Webhook Gateway</span>
+            <button id="disconnect" class="secondary" type="button" hidden>Disconnect</button>
+        </div>
+    </header>
+    <main class="page">
+        <div class="heading">
+            <h1>Deliveries</h1>
+            <p>Track webhook status and inspect individual delivery attempts.</p>
+        </div>
+
+        <section id="connection" class="card connection" aria-labelledby="connect-heading">
+            <h2 id="connect-heading">Connect to your tenant</h2>
+            <form id="connect" autocomplete="off">
+                <label for="api-key">Tenant API key</label>
+                <div class="connect-fields">
+                    <input id="api-key" type="password" autocomplete="off" spellcheck="false" required>
+                    <button type="submit">Connect</button>
+                </div>
+            </form>
+        </section>
+        <p id="notice" class="notice" role="status" hidden></p>
+
+        <div id="workspace" class="workspace" hidden>
+            <section class="card list" aria-labelledby="list-heading">
+                <div class="toolbar">
+                    <h2 id="list-heading">Delivery history</h2>
+                    <div class="actions">
+                        <label for="state">Status</label>
+                        <select id="state">
+                            <option value="">All statuses</option>
+                            <option value="pending">Pending</option>
+                            <option value="delivering">Delivering</option>
+                            <option value="succeeded">Succeeded</option>
+                            <option value="failed">Retry scheduled</option>
+                            <option value="dead">Dead letter</option>
+                        </select>
+                        <button id="refresh" class="secondary" type="button">Refresh</button>
+                    </div>
+                </div>
+                <p id="list-status" class="status-text" role="status"></p>
+                <div class="table-scroll">
+                    <table aria-labelledby="list-heading">
+                        <thead>
+                            <tr><th scope="col">Delivery</th><th scope="col">Status</th><th scope="col">Attempts</th><th scope="col">Updated</th></tr>
+                        </thead>
+                        <tbody id="deliveries"></tbody>
+                    </table>
+                </div>
+                <div class="pagination">
+                    <button id="previous" class="secondary" type="button" disabled>Previous</button>
+                    <button id="next" class="secondary" type="button" disabled>Next</button>
+                </div>
+            </section>
+
+            <section class="card detail" aria-labelledby="details-heading">
+                <h2 id="details-heading">Delivery details</h2>
+                <p id="detail-status" class="status-text" role="status"></p>
+                <dl id="details" hidden></dl>
+                <div id="attempt-section" hidden>
+                    <h3>Attempt history</h3>
+                    <p id="attempt-status" class="status-text" role="status"></p>
+                    <ol id="attempts"></ol>
+                    <button id="more-attempts" class="secondary" type="button" hidden>More attempts</button>
+                </div>
+            </section>
+        </div>
+    </main>
+</body>
+</html>

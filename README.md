@@ -66,3 +66,7 @@ curl -fsS http://127.0.0.1:8080/v1/endpoints \
 ```
 
 Replace the example reference with the exact provisioned name. A reference already bound to an endpoint returns `409`. To change a URL, disable the old endpoint and register a new one with a fresh reference. Operator-registered endpoints still use the operator allowlist.
+
+## Delivery dashboard
+
+Open [the dashboard](http://127.0.0.1:8080/dashboard/index.html) while the gateway is running and enter a tenant API key. Filter by status to see dead letters or scheduled retries. Select a delivery to inspect its IDs, next attempt time, latest error, and attempt history. Refresh fetches the newest page. Disconnect or reload the tab to clear the key from the page.

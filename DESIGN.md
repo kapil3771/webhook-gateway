@@ -79,6 +79,8 @@ List dead letters with `GET /v1/deliveries?state=dead`. Use the attempts route t
 
 Polling starts disabled. In a private environment, enable it after configuring the allowlist, signing key, and outbound network policy. Under M2, a transport error records an unknown outcome immediately while the lease is valid. An abandoned claim is recovered when its lease expires. Both share the same retry budget and backoff schedule.
 
+The delivery dashboard uses the tenant’s bearer key and the existing delivery and attempt APIs. The static shell is public, the API checks each request, and the page holds its key in memory until disconnect or reload.
+
 ## Folder layout
 
 | Path | Responsibility |

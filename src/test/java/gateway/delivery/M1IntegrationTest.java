@@ -2,6 +2,7 @@ package gateway.delivery;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.hamcrest.Matchers.containsString;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
@@ -495,6 +496,21 @@ class M1IntegrationTest {
 
     private static String selfServiceSigningRef(String tenant) {
         return tenantSigningRef(tenant).replace("_WEBHOOK", "_SELF_WEBHOOK");
+    }
+
+    @Test
+    void dashboardAssetsArePublicButDeliveryDataRequiresAuthentication() throws Exception {
+        mvc.perform(get("/dashboard/index.html")).andExpect(status().isOk())
+                .andExpect(content().string(containsString("Tenant API key")));
+        mvc.perform(get("/dashboard/dashboard.css")).andExpect(status().isOk());
+        mvc.perform(get("/dashboard/dashboard.js")).andExpect(status().isOk());
+        mvc.perform(get("/dashboard/other.html")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/v1/deliveries")).andExpect(status().isUnauthorized());
+
+        String tenant = createTenant("Dashboard");
+        String authorization = "Bearer " + issueKey(tenant).get("key").asText();
+        mvc.perform(get("/v1/deliveries").header(HttpHeaders.AUTHORIZATION, authorization))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
     }
 
     private String createTenant(String name) throws Exception {
