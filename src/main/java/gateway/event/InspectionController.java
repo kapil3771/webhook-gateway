@@ -4,6 +4,7 @@ import static gateway.security.TenantIdentity.LOCAL_TENANT_ID;
 import static gateway.security.TenantIdentity.isTenantKey;
 import static gateway.security.TenantIdentity.requireTenant;
 
+import gateway.delivery.DeliveryReplayService;
 import gateway.delivery.DestinationAllowlist;
 import gateway.delivery.PublicDestinationDns;
 import gateway.delivery.SigningKeys;
@@ -36,7 +37,7 @@ class InspectionController {
     private static final String ENDPOINT = "id, url, enabled, created_at";
     private static final String DELIVERY = """
             id, event_id, endpoint_id, state, attempt_count, next_attempt_at,
-            lease_until, last_error_code, created_at, updated_at
+            lease_until, last_error_code, replay_of_delivery_id, created_at, updated_at
             """;
     private static final String PAGE = """
              AND (CAST(:at AS timestamptz) IS NULL OR (created_at, id) < (:at, :afterId))
@@ -47,12 +48,14 @@ class InspectionController {
     private final DestinationAllowlist allowlist;
     private final SigningKeys signingKeys;
     private final PublicDestinationDns dns;
+    private final DeliveryReplayService replays;
 
     InspectionController(NamedParameterJdbcTemplate jdbc, SigningKeys signingKeys, PublicDestinationDns dns,
-            @Value("${GATEWAY_ALLOWED_DESTINATIONS:}") String destinations) {
+            DeliveryReplayService replays, @Value("${GATEWAY_ALLOWED_DESTINATIONS:}") String destinations) {
         this.jdbc = jdbc;
         this.signingKeys = signingKeys;
         this.dns = dns;
+        this.replays = replays;
         this.allowlist = new DestinationAllowlist(destinations);
     }
 
@@ -175,6 +178,12 @@ class InspectionController {
                 tenant(requireTenant(principal)).addValue("id", id));
     }
 
+    @PostMapping(value = "/deliveries/{id}/replay", consumes = MediaType.APPLICATION_JSON_VALUE)
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    QueuedReplay replay(Principal principal, @PathVariable UUID id) {
+        return new QueuedReplay(replays.enqueue(requireTenant(principal), id));
+    }
+
     @GetMapping("/deliveries/{id}/attempts")
     AttemptPage listAttempts(Principal principal, @PathVariable UUID id, @RequestParam(defaultValue = "25") int limit,
             @RequestParam(defaultValue = "0") int after) {
@@ -225,6 +234,7 @@ class InspectionController {
         return new ResponseStatusException(HttpStatus.NOT_FOUND);
     }
 
+    record QueuedReplay(UUID id) {}
     record RegisterEndpoint(String url, String signingKeyRef) {}
     record SetEndpoint(Boolean enabled) {}
     record Page(List<Map<String, Object>> items, String nextCursor) {}

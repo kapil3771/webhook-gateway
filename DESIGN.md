@@ -75,11 +75,11 @@ For customer registration, the operator preprovisions a tenant-owned `GATEWAY_SI
 
 Set `GATEWAY_DELIVERY_ENABLED=true` and `GATEWAY_ALLOWED_DESTINATIONS` to the exact approved HTTPS URLs on port 443. Use approved DNS hostnames and keep the worker on a network with restricted outbound access. Configure one Base64-encoded secret of at least 32 random bytes per receiver under a name such as `GATEWAY_SIGNING_KEY_BILLING`. Pass that name as `signingKeyRef` when registering the endpoint. Existing M1 endpoints and registrations that omit the field use `GATEWAY_SIGNING_KEY`. A named reference resolves only to its own secret. If the secret is absent or invalid at send time, the delivery goes to `dead` with `signing_key_unavailable` and no request is sent.
 
-List dead letters with `GET /v1/deliveries?state=dead`. Use the attempts route to inspect the HTTP status or error code for each attempt. Manual replay is scheduled for M4.
+List dead letters with `GET /v1/deliveries?state=dead`. Use the attempts route to inspect the HTTP status or error code for each attempt. To send a terminal delivery again, queue a replay from its dashboard details or call the replay API.
 
 Polling starts disabled. In a private environment, enable it after configuring the allowlist, signing key, and outbound network policy. Under M2, a transport error records an unknown outcome immediately while the lease is valid. An abandoned claim is recovered when its lease expires. Both share the same retry budget and backoff schedule.
 
-The delivery dashboard uses the tenant’s bearer key and the existing delivery and attempt APIs. The static shell is public, the API checks each request, and the page holds its key in memory until disconnect or reload.
+The delivery dashboard uses the tenant’s bearer key and the delivery, attempt, and replay APIs. A replay queues a new delivery while preserving the source attempts. The static shell is public, the API checks each request, and the page holds its key in memory until disconnect or reload.
 
 ## Folder layout
 

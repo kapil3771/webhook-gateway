@@ -513,6 +513,98 @@ class M1IntegrationTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
     }
 
+    @Test
+    void terminalDeliveryCanBeReplayedWithIndependentSignedAttempts() throws Exception {
+        String tenant = createTenant("Replay");
+        String authorization = "Bearer " + issueKey(tenant).get("key").asText();
+        provisionEndpoint(tenant, tenantSigningRef(tenant));
+        String event = tenantIngest(authorization, "{\"replay\":true}", tenant);
+
+        try (var receiver = new TlsReceiver()) {
+            receiver.server.enqueue(new MockResponse().setResponseCode(404));
+            receiver.server.enqueue(new MockResponse().setResponseCode(204));
+            worker(receiver, 5000).poll();
+            var original = receiver.server.takeRequest(1, TimeUnit.SECONDS);
+            assertThat(original).isNotNull();
+            String source = original.getHeader("Webhook-Id");
+            String replay = acceptedReplay(source, authorization);
+            assertThat(replay).isNotEqualTo(source);
+
+            mvc.perform(get("/v1/deliveries/{id}", replay).header(HttpHeaders.AUTHORIZATION, authorization))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.state").value("pending"))
+                    .andExpect(jsonPath("$.attempt_count").value(0))
+                    .andExpect(jsonPath("$.event_id").value(event))
+                    .andExpect(jsonPath("$.replay_of_delivery_id").value(source));
+            mvc.perform(get("/v1/deliveries/{id}/attempts", replay)
+                            .header(HttpHeaders.AUTHORIZATION, authorization))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
+
+            jdbc.execute("UPDATE endpoints SET next_send_at = now()");
+            worker(receiver, 5000).poll();
+            var resend = receiver.server.takeRequest(1, TimeUnit.SECONDS);
+            assertThat(resend).isNotNull();
+            assertThat(resend.getHeader("Webhook-Id")).isEqualTo(replay);
+            byte[] bytes = resend.getBody().readByteArray();
+            assertThat(bytes).containsExactly(original.getBody().readByteArray());
+            assertThat(verifies(resend, bytes, OTHER_KEY)).isTrue();
+
+            mvc.perform(get("/v1/deliveries/{id}/attempts", source)
+                            .header(HttpHeaders.AUTHORIZATION, authorization))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(1))
+                    .andExpect(jsonPath("$.items[0].http_status").value(404));
+            mvc.perform(get("/v1/deliveries/{id}/attempts", replay)
+                            .header(HttpHeaders.AUTHORIZATION, authorization))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(1))
+                    .andExpect(jsonPath("$.items[0].attempt_no").value(1))
+                    .andExpect(jsonPath("$.items[0].http_status").value(204));
+            String next = acceptedReplay(replay, authorization);
+            assertThat(acceptedReplay(replay, authorization)).isNotEqualTo(next);
+            mvc.perform(get("/v1/deliveries/{id}", next).header(HttpHeaders.AUTHORIZATION, authorization))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.replay_of_delivery_id").value(replay));
+        }
+    }
+
+    @Test
+    void refusesReplayOfActiveDisabledOrOtherTenantDelivery() throws Exception {
+        String tenant = createTenant("Replay owner");
+        String other = createTenant("Other");
+        String ownerKey = "Bearer " + issueKey(tenant).get("key").asText();
+        String otherKey = "Bearer " + issueKey(other).get("key").asText();
+        String endpoint = provisionEndpoint(tenant, tenantSigningRef(tenant));
+        tenantIngest(ownerKey, "1", tenant);
+        String delivery = jdbc.queryForObject("SELECT id::text FROM deliveries", String.class);
+        var replay = post("/v1/deliveries/{id}/replay", delivery)
+                .contentType(MediaType.APPLICATION_JSON).content("{}");
+        mvc.perform(replay).andExpect(status().isUnauthorized());
+        mvc.perform(post("/v1/deliveries/{id}/replay", delivery).header(HttpHeaders.AUTHORIZATION, otherKey)
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isNotFound());
+        mvc.perform(post("/v1/deliveries/{id}/replay", delivery).header(HttpHeaders.AUTHORIZATION, ownerKey)
+                        .contentType(MediaType.TEXT_PLAIN).content("{}"))
+                .andExpect(status().isUnsupportedMediaType());
+        mvc.perform(replay.header(HttpHeaders.AUTHORIZATION, ownerKey)).andExpect(status().isConflict());
+        var claim = claims.claimNext().orElseThrow();
+        mvc.perform(replay).andExpect(status().isConflict());
+        results.markHttpFailure(claim, 503);
+        mvc.perform(replay).andExpect(status().isConflict());
+        jdbc.execute("UPDATE deliveries SET next_attempt_at = now()");
+        jdbc.execute("UPDATE endpoints SET next_send_at = now()");
+        results.markHttpFailure(claims.claimNext().orElseThrow(), 404);
+        mvc.perform(patch("/v1/endpoints/{id}", endpoint).header(HttpHeaders.AUTHORIZATION, ownerKey)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"enabled\":false}"))
+                .andExpect(status().isOk());
+        mvc.perform(replay).andExpect(status().isConflict());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM deliveries", Long.class)).isEqualTo(1L);
+    }
+
+    private String acceptedReplay(String delivery, String authorization) throws Exception {
+        var result = mvc.perform(post("/v1/deliveries/{id}/replay", delivery)
+                        .header(HttpHeaders.AUTHORIZATION, authorization)
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isAccepted()).andReturn().getResponse();
+        return json.readTree(result.getContentAsString()).get("id").asText();
+    }
+
     private String createTenant(String name) throws Exception {
         var result = mvc.perform(post("/v1/operator/tenants").header(HttpHeaders.AUTHORIZATION, AUTH)
                         .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(Map.of("name", name))))

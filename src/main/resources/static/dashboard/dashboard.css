@@ -36,7 +36,7 @@ button:hover:not(:disabled) { filter: brightness(.94); }
 :focus-visible { outline: 3px solid #087d71; outline-offset: 3px; }
 .notice { border-left: 4px solid #ac5f16; background: #fff3dc; color: #663900; padding: .75rem 1rem; border-radius: .3rem; }
 .workspace { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr); align-items: start; gap: 1rem; padding-bottom: 2rem; }
-.toolbar, .actions, .pagination { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
+.toolbar, .actions, .pagination, .detail-heading { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
 .toolbar { justify-content: space-between; padding: 1rem; }
 .status-text { margin: .25rem 0 .8rem; font-size: .88rem; }
 .list > .status-text { margin-inline: 1rem; }
@@ -53,6 +53,7 @@ tr:has(button[aria-pressed="true"]) { background: #e9f6f3; }
 .pill[data-state="dead"] { background: #fce7e5; color: #912832; }
 .pagination { justify-content: flex-end; padding: .75rem 1rem; }
 .detail { padding: 1rem 1.1rem; }
+.detail-heading { justify-content: space-between; }
 .detail > .status-text { margin-top: .75rem; }
 dl { margin: .75rem 0 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .56rem .8rem; font-size: .85rem; }
 dt { color: var(--muted); }

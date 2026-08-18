@@ -12,6 +12,7 @@ const moreAttempts = byId("more-attempts");
 const stateSelect = byId("state");
 const refresh = byId("refresh");
 const disconnect = byId("disconnect");
+const replayButton = byId("replay");
 
 const labels = {
     pending: "Pending", delivering: "Delivering", succeeded: "Succeeded",
@@ -22,6 +23,7 @@ const dates = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyl
 let apiKey = "";
 let listRequest;
 let attemptRequest;
+let replayRequest;
 let cursors = [null];
 let nextCursor = null;
 let attemptCursor = null;
@@ -50,11 +52,14 @@ function clearDetails() {
     attempts.replaceChildren();
     byId("attempt-section").hidden = true;
     moreAttempts.hidden = true;
+    replayButton.hidden = true;
     byId("detail-status").textContent = "Select a delivery to see its attempts.";
 }
 
 function signOut(message = "") {
     listRequest?.abort();
+    replayRequest?.abort();
+    replayRequest = null;
     clearDetails();
     apiKey = "";
     deliveries.replaceChildren();
@@ -69,10 +74,16 @@ function signOut(message = "") {
     byId("api-key").focus();
 }
 
-async function readApi(path, signal) {
+async function requestApi(path, signal, method = "GET") {
     const response = await fetch(path, {
+        method,
         signal,
-        headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
+        headers: {
+            Authorization: `Bearer ${apiKey}`,
+            Accept: "application/json",
+            ...(method === "POST" ? { "Content-Type": "application/json" } : {})
+        },
+        body: method === "POST" ? "{}" : undefined,
         credentials: "omit",
         cache: "no-store",
         redirect: "error"
@@ -82,7 +93,7 @@ async function readApi(path, signal) {
         signOut("The API key was rejected. Enter a valid key to reconnect.");
     }
     if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
+        throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
     }
     return response.json();
 }
@@ -132,7 +143,7 @@ async function loadDeliveries(pageCursors = [null]) {
     byId("list-status").textContent = "Loading deliveries…";
     setPagination(true);
     try {
-        const page = await readApi(`/v1/deliveries?${parameters}`, request.signal);
+        const page = await requestApi(`/v1/deliveries?${parameters}`, request.signal);
         if (request.signal.aborted) return;
         cursors = pageCursors;
         nextCursor = page.nextCursor;
@@ -164,10 +175,47 @@ function showDetails(delivery) {
     ]) {
         details.append(element("dt", label), element("dd", value));
     }
+    if (delivery.replay_of_delivery_id) {
+        details.append(element("dt", "Replay of"), element("dd", delivery.replay_of_delivery_id));
+    }
     details.hidden = false;
+    replayButton.hidden = delivery.state !== "succeeded" && delivery.state !== "dead";
+    replayButton.disabled = Boolean(replayRequest);
+    replayButton.onclick = () => replayDelivery(delivery.id);
     byId("attempt-section").hidden = false;
     moreAttempts.onclick = () => loadAttempts(delivery.id, attemptCursor);
     loadAttempts(delivery.id);
+}
+
+async function replayDelivery(id) {
+    if (replayRequest || !window.confirm("Queue a new delivery to the same endpoint? The receiver may process it again.")) {
+        return;
+    }
+    const request = new AbortController();
+    replayRequest = request;
+    replayButton.disabled = true;
+    notice("");
+    try {
+        const queued = await requestApi(`/v1/deliveries/${encodeURIComponent(id)}/replay`, request.signal, "POST");
+        if (request.signal.aborted) return;
+        notice(`Replay queued. New delivery: ${queued.id}`);
+        stateSelect.value = "";
+        loadDeliveries();
+    } catch (error) {
+        if (request.signal.aborted) return;
+        if (error.status === 409) {
+            notice("Replay requires a finished delivery and an enabled endpoint. Refresh to check the latest status.");
+        } else if (error.status === 404) {
+            notice("That delivery is no longer available.");
+        } else {
+            notice("Couldn’t confirm the replay. Check the delivery history before trying again.");
+        }
+    } finally {
+        if (replayRequest === request) {
+            replayRequest = null;
+            replayButton.disabled = false;
+        }
+    }
 }
 
 async function loadAttempts(id, after = null) {
@@ -180,7 +228,7 @@ async function loadAttempts(id, after = null) {
     status.textContent = "Loading attempts…";
     moreAttempts.disabled = true;
     try {
-        const page = await readApi(`/v1/deliveries/${encodeURIComponent(id)}/attempts?${parameters}`, request.signal);
+        const page = await requestApi(`/v1/deliveries/${encodeURIComponent(id)}/attempts?${parameters}`, request.signal);
         if (request.signal.aborted) return;
         for (const attempt of page.items) {
             const item = document.createElement("li");

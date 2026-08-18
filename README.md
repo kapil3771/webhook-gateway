@@ -70,3 +70,9 @@ Replace the example reference with the exact provisioned name. A reference alrea
 ## Delivery dashboard
 
 Open [the dashboard](http://127.0.0.1:8080/dashboard/index.html) while the gateway is running and enter a tenant API key. Filter by status to see dead letters or scheduled retries. Select a delivery to inspect its IDs, next attempt time, latest error, and attempt history. Refresh fetches the newest page. Disconnect or reload the tab to clear the key from the page.
+
+### Replay a delivery
+
+Select a succeeded delivery or a dead letter, then choose **Replay** and confirm. The destination must still be enabled. Replay creates a new delivery and keeps the original attempt history. The receiver sees a new webhook ID and may process the event again.
+
+API clients can send `POST /v1/deliveries/{id}/replay` with `Content-Type: application/json`, an empty JSON object, and a tenant API key. The response is `202` with the new delivery ID. Each accepted request creates a separate replay. If you lose the response, check the delivery list before submitting again.
