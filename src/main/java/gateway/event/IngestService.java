@@ -1,7 +1,9 @@
 package gateway.event;
 
+import gateway.stream.AcceptedEvent;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -11,9 +13,11 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 public class IngestService {
     private final IngestRepository repository;
+    private final ApplicationEventPublisher events;
 
-    IngestService(IngestRepository repository) {
+    IngestService(IngestRepository repository, ApplicationEventPublisher events) {
         this.repository = repository;
+        this.events = events;
     }
 
     @Transactional
@@ -35,6 +39,7 @@ public class IngestService {
         for (UUID endpointId : endpointIds) {
             repository.insertPendingDelivery(UUID.randomUUID(), tenantId, eventId, endpointId);
         }
+        events.publishEvent(new AcceptedEvent(tenantId, eventId, payload));
         return eventId;
     }
 }

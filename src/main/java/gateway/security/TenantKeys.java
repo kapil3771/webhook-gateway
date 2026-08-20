@@ -7,6 +7,7 @@ import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -15,19 +16,22 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 public class TenantKeys {
     private final JdbcTemplate jdbc;
+    private final ApplicationEventPublisher events;
     private final SecureRandom random = new SecureRandom();
 
-    TenantKeys(JdbcTemplate jdbc) {
+    TenantKeys(JdbcTemplate jdbc, ApplicationEventPublisher events) {
         this.jdbc = jdbc;
+        this.events = events;
     }
 
-    Optional<UUID> authenticate(String token) {
+    Optional<TenantIdentity> authenticate(String token) {
         if (!token.matches("wg_[A-Za-z0-9_-]{43}")) {
             return Optional.empty();
         }
-        return jdbc.queryForList("""
-                SELECT tenant_id FROM api_keys WHERE key_digest = ? AND revoked_at IS NULL
-                """, UUID.class, digest(token)).stream().findFirst();
+        return jdbc.query("""
+                SELECT tenant_id, id FROM api_keys WHERE key_digest = ? AND revoked_at IS NULL
+                """, (row, index) -> new TenantIdentity(row.getObject("tenant_id", UUID.class),
+                        row.getObject("id", UUID.class)), digest(token)).stream().findFirst();
     }
 
     IssuedKey issue(UUID tenantId) {
@@ -53,7 +57,16 @@ public class TenantKeys {
         if (updated == 0) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         }
+        events.publishEvent(new KeyRevoked(keyId));
     }
+
+    public boolean isActive(TenantIdentity identity) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM api_keys WHERE tenant_id = ? AND id = ? AND revoked_at IS NULL)
+                """, Boolean.class, identity.id(), identity.keyId()));
+    }
+
+    public record KeyRevoked(UUID keyId) {}
 
     private static byte[] digest(String token) {
         try {

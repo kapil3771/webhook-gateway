@@ -36,7 +36,7 @@ public class TenantBearerFilter extends OncePerRequestFilter {
                 return;
             }
             var authentication = UsernamePasswordAuthenticationToken.authenticated(
-                    new TenantIdentity(tenant.get()), null, List.of(new SimpleGrantedAuthority("ROLE_TENANT")));
+                    tenant.get(), null, List.of(new SimpleGrantedAuthority("ROLE_TENANT")));
             var context = SecurityContextHolder.createEmptyContext();
             context.setAuthentication(authentication);
             SecurityContextHolder.setContext(context);

@@ -6,7 +6,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.server.ResponseStatusException;
 
-public record TenantIdentity(UUID id) {
+public record TenantIdentity(UUID id, UUID keyId) {
     public static final UUID LOCAL_TENANT_ID = UUID.fromString("00000000-0000-0000-0000-000000000001");
 
     public static boolean isTenantKey(Principal principal) {

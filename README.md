@@ -76,3 +76,22 @@ Open [the dashboard](http://127.0.0.1:8080/dashboard/index.html) while the gatew
 Select a succeeded delivery or a dead letter, then choose **Replay** and confirm. The destination must still be enabled. Replay creates a new delivery and keeps the original attempt history. The receiver sees a new webhook ID and may process the event again.
 
 API clients can send `POST /v1/deliveries/{id}/replay` with `Content-Type: application/json`, an empty JSON object, and a tenant API key. The response is `202` with the new delivery ID. Each accepted request creates a separate replay. If you lose the response, check the delivery list before submitting again.
+
+## Forward live events to localhost
+
+Start the gateway and a local HTTP receiver. Use Python 3.10 or later and a tenant API key.
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r cli/requirements.txt
+python cli/webhook_forward.py \
+  --gateway ws://127.0.0.1:8080/v1/stream \
+  --forward-to http://127.0.0.1:3000/webhooks
+```
+
+Set `GATEWAY_API_KEY` in the CLI's environment before running it. Use `wss://` for a remote gateway. The CLI only accepts loopback HTTP destinations and sends the original JSON body with a `Webhook-Event-Id` header. A local receiver response is logged, including redirects and errors. The CLI sends once per frame.
+
+The stream sends newly committed events for the connected tenant. It reports possible gaps after a disconnect, since the stream has no history or resume cursor. Idempotent ingestion reuses its original event without emitting a second frame. A local forwarding failure does not affect the gateway's durable endpoint deliveries.
+
+Run the CLI tests with `python -m unittest discover -s cli -v`. Run the gateway stream tests with `mvn -Dtest=EventStreamHandlerTest,EventStreamIntegrationTest test`.

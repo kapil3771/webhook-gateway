@@ -2,3 +2,5 @@ reference/
 target/
 .env
 .env.*
+__pycache__/
+.venv/
