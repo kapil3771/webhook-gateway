@@ -2,6 +2,29 @@
 
 The gateway stores incoming JSON in PostgreSQL, queues a delivery per enabled endpoint, and sends signed HTTPS requests from a background worker.
 
+[![Gateway verification](https://github.com/kapil3771/webhook-gateway/actions/workflows/verify.yml/badge.svg)](https://github.com/kapil3771/webhook-gateway/actions/workflows/verify.yml)
+
+A tenant can register an HTTPS receiver, send an event, inspect each delivery attempt, and replay a completed delivery. The gateway handles duplicate ingest requests, retry backoff, dead letters, and abandoned worker claims. A Python CLI forwards live tenant events to a local development server.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Producer["Event producer"] -->|"POST /v1/events"| API["Spring Boot API"]
+    API -->|"One transaction"| PG[("PostgreSQL: events and queued jobs")]
+    PG -->|"Claim with a lease"| Worker["Delivery worker"]
+    Worker -->|"Signed HTTPS POST"| Receiver["Customer endpoint"]
+    Worker -->|"Record attempt and next due time"| PG
+    Dashboard["Tenant dashboard"] -->|"Inspect or replay"| API
+    API -->|"Publish after commit"| Stream["Tenant WebSocket"]
+    Stream --> CLI["Python CLI"]
+    CLI -->|"HTTP POST"| Local["Local dev server"]
+```
+
+The queue delivers at least once, so receivers can deduplicate automatic retries by webhook ID. A manual replay gets a new ID. The live CLI stream can miss events during a disconnect.
+
+See the [test and benchmark evidence](benchmarks/README.md), the [design and milestone checklist](DESIGN.md), and the [failure log](FAILURES.md).
+
 ## Run locally
 
 Use Java 21, Maven, and Docker Compose. Set these environment variables in the shell running the app and Compose.
@@ -37,7 +60,7 @@ Inspect an event at `GET /v1/events/{id}` and a delivery's attempts at `GET /v1/
 
 Inspect dead letters with the `state=dead` filter and omit the filter to see all deliveries.
 
-Run the focused ingest and delivery tests with `mvn -Dtest=EventControllerTest,IngestTransactionTest,DeliveryRetryPolicyTest,DeliveryClaimTest,WebhookSenderTest,M1IntegrationTest test`. The end-to-end test uses an in-process TLS receiver and a PostgreSQL Testcontainer.
+Run `mvn verify` with Docker running for the Java suite. The integration tests use PostgreSQL Testcontainers, private TLS receivers, and real WebSocket sessions. The GitHub workflow runs the Java and Python suites on pushes and pull requests.
 
 ## Tenant API keys
 
@@ -95,3 +118,13 @@ Set `GATEWAY_API_KEY` in the CLI's environment before running it. Use `wss://` f
 The stream sends newly committed events for the connected tenant. It reports possible gaps after a disconnect, since the stream has no history or resume cursor. Idempotent ingestion reuses its original event without emitting a second frame. A local forwarding failure does not affect the gateway's durable endpoint deliveries.
 
 Run the CLI tests with `python -m unittest discover -s cli -v`. Run the gateway stream tests with `mvn -Dtest=EventStreamHandlerTest,EventStreamIntegrationTest test`.
+
+## Demo walkthrough
+
+1. Connect the dashboard with a tenant API key and register a test receiver you control.
+2. Send one event twice with the same idempotency key. Confirm both responses return the same event ID and the dashboard shows one delivery per endpoint.
+3. Have the receiver return `503` once, then `204`. Show the retry due time and both status codes in the attempt history.
+4. Replay the succeeded delivery. Show the new delivery ID and its link to the original.
+5. Start the CLI and a local receiver, send a fresh event, then show that the local receiver gets the original JSON.
+
+Record this walkthrough against a test tenant once the HTTPS deployment and controlled receiver are ready. Use the [benchmark guide](benchmarks/README.md) to reproduce the measured results.
