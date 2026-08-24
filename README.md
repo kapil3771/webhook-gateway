@@ -23,7 +23,7 @@ flowchart LR
 
 The queue delivers at least once, so receivers can deduplicate automatic retries by webhook ID. A manual replay gets a new ID. The live CLI stream can miss events during a disconnect.
 
-See the [test and benchmark evidence](benchmarks/README.md), the [design and milestone checklist](DESIGN.md), and the [failure log](FAILURES.md).
+In the local ingest baseline, the gateway sustained **100 requests per second at 10.49 ms p95**, with all **2,001 accepted events** found in PostgreSQL. The workload used a tenant with zero endpoints. See the [test and benchmark evidence](benchmarks/README.md), the [design and milestone checklist](DESIGN.md), and the [failure log](FAILURES.md).
 
 ## Run locally
 

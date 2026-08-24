@@ -13,6 +13,17 @@
 
 The local verification run passed 51 Java tests and 3 Python tests. Run `mvn verify` with Docker running and `python -m unittest discover -s cli -v` after installing the [CLI requirements](../cli/requirements.txt).
 
+## Measured local baseline
+
+Measured on December 19, 2026, on an Apple M1 with 8 GB of RAM. The gateway and load generator ran on the host and PostgreSQL 17.12 ran in Docker Desktop. Java 21.0.1 and k6 2.4.0 were used. After a five-second warm-up, each measured workload ran once for 20 seconds in the order shown.
+
+| Target | Observed | p95 latency | Accepted | Stored in PostgreSQL | HTTP failures | Dropped iterations |
+| --- | --- | --- | --- | --- | --- | --- |
+| 25 req/s | 25.00 req/s | 18.07 ms | 500 | 500 | 0% | 0 |
+| 100 req/s | 100.01 req/s | 10.49 ms | 2,001 | 2,001 | 0% | 0 |
+
+The recorded durations include HTTP handling, API-key lookup, and PostgreSQL commit. The worker was off and the tenant had zero endpoints. Treat these numbers as a local baseline. Repeat runs and deployed delivery tests are needed before drawing conclusions about capacity. [Raw measurements](local-ingest-baseline.json)
+
 ## Reproduce the ingest baseline
 
 Start a fresh local gateway and PostgreSQL using the [setup instructions](../README.md#run-locally). Provision a throwaway tenant, issue a tenant API key, and leave that tenant without endpoints. Set `GATEWAY_API_KEY` in your shell. The benchmark only sends to your test gateway.

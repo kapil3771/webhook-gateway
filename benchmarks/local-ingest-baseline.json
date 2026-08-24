@@ -1,0 +1,31 @@
+{
+  "date": "2026-12-19",
+  "applicationCommit": "f78e4f9",
+  "benchmarkCommit": "e8c31e6",
+  "machine": "Apple M1, 8 logical CPUs, 8 GiB RAM",
+  "runtime": "Java 21.0.1, PostgreSQL 17.12 in Docker Desktop, k6 2.4.0",
+  "durationPerMeasuredRunSeconds": 20,
+  "workload": "Authenticated localhost ingest with unique idempotency keys, zero endpoints, worker off.",
+  "runs": [
+    {
+      "targetRequestsPerSecond": 25,
+      "accepted": 500,
+      "requests": 500,
+      "requestsPerSecond": 24.99969875363002,
+      "failedRequestRate": 0,
+      "droppedIterations": 0,
+      "p95Milliseconds": 18.07,
+      "storedEvents": 500
+    },
+    {
+      "targetRequestsPerSecond": 100,
+      "accepted": 2001,
+      "requests": 2001,
+      "requestsPerSecond": 100.008376513695,
+      "failedRequestRate": 0,
+      "droppedIterations": 0,
+      "p95Milliseconds": 10.489,
+      "storedEvents": 2001
+    }
+  ]
+}
