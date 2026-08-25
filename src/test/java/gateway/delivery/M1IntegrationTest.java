@@ -597,6 +597,57 @@ class M1IntegrationTest {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM deliveries", Long.class)).isEqualTo(1L);
     }
 
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named = "deliveryBenchmark", matches = "true")
+    void measureSignedDeliveryBurst() throws Exception {
+        String tenant = createTenant("Local benchmark");
+        String auth = "Bearer " + issueKey(tenant).get("key").asText();
+        provisionEndpoint(tenant, tenantSigningRef(tenant));
+        try (var receiver = new TlsReceiver()) {
+            var sender = worker(receiver, 5000);
+            int count = 20;
+            receiver.server.enqueue(new MockResponse().setResponseCode(503));
+            for (int i = 0; i < count; i++) {
+                receiver.server.enqueue(new MockResponse().setResponseCode(204));
+                var request = post("/v1/events").header(HttpHeaders.AUTHORIZATION, auth)
+                        .header("Idempotency-Key", "order-" + i)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"order\":" + i + "}");
+                mvc.perform(request).andExpect(status().isAccepted());
+                mvc.perform(request).andExpect(status().isAccepted());
+            }
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM events", Integer.class)).isEqualTo(count);
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM deliveries", Integer.class)).isEqualTo(count);
+
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(75);
+            while (receiver.server.getRequestCount() < count + 1) {
+                assertThat(System.nanoTime()).isLessThan(deadline);
+                sender.poll();
+                Thread.sleep(500);
+            }
+            var ids = new java.util.HashSet<String>();
+            for (int i = 0; i <= count; i++) {
+                var request = receiver.server.takeRequest(1, TimeUnit.SECONDS);
+                assertThat(request).isNotNull();
+                assertThat(verifies(request, request.getBody().readByteArray(), OTHER_KEY)).isTrue();
+                ids.add(request.getHeader("Webhook-Id"));
+            }
+            assertThat(ids).hasSize(count);
+            var rows = jdbc.queryForList("""
+                    SELECT d.attempt_count, a.http_status, a.attempt_no,
+                           round(extract(epoch from a.started_at - d.created_at)*1000, 2) AS start_ms,
+                           round(extract(epoch from a.finished_at - d.created_at)*1000, 2) AS finish_ms,
+                           round(extract(epoch from a.finished_at - a.started_at)*1000, 2) AS attempt_ms
+                    FROM deliveries d JOIN delivery_attempts a ON a.delivery_id = d.id
+                    WHERE d.state = 'succeeded' ORDER BY a.started_at
+                    """);
+            assertThat(rows).hasSize(count + 1);
+            assertThat(rows).extracting(row -> row.get("http_status")).containsOnlyOnce(503);
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM deliveries WHERE state='succeeded'",
+                    Integer.class)).isEqualTo(count);
+            json.writerWithDefaultPrettyPrinter().writeValue(new java.io.File("target/delivery.json"), rows);
+        }
+    }
+
     private String acceptedReplay(String delivery, String authorization) throws Exception {
         var result = mvc.perform(post("/v1/deliveries/{id}/replay", delivery)
                         .header(HttpHeaders.AUTHORIZATION, authorization)

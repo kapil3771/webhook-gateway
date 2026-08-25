@@ -1,0 +1,148 @@
+[ {
+  "attempt_count" : 2,
+  "http_status" : 503,
+  "attempt_no" : 1,
+  "start_ms" : 189.33,
+  "finish_ms" : 277.48,
+  "attempt_ms" : 88.15
+}, {
+  "attempt_count" : 1,
+  "http_status" : 204,
+  "attempt_no" : 1,
+  "start_ms" : 1285.60,
+  "finish_ms" : 1308.61,
+  "attempt_ms" : 23.00
+}, {
+  "attempt_count" : 1,
+  "http_status" : 204,
+  "attempt_no" : 1,
+  "start_ms" : 2329.49,
+  "finish_ms" : 2343.17,
+  "attempt_ms" : 13.68
+}, {
+  "attempt_count" : 1,
+  "http_status" : 204,
+  "attempt_no" : 1,
+  "start_ms" : 3356.92,
+  "finish_ms" : 3383.73,
+  "attempt_ms" : 26.81
+}, {
+  "attempt_count" : 1,
+  "http_status" : 204,
+  "attempt_no" : 1,
+  "start_ms" : 4406.28,
+  "finish_ms" : 4423.80,
+  "attempt_ms" : 17.52
+}, {
+  "attempt_count" : 1,
+  "http_status" : 204,
+  "attempt_no" : 1,
+  "start_ms" : 5462.08,
+  "finish_ms" : 5534.42,
+  "attempt_ms" : 72.34
+}, {
+  "attempt_count" : 1,
+  "http_status" : 204,
+  "attempt_no" : 1,
+  "start_ms" : 6568.07,
+  "finish_ms" : 6651.08,
+  "attempt_ms" : 83.02
+}, {
+  "attempt_count" : 1,
+  "http_status" : 204,
+  "attempt_no" : 1,
+  "start_ms" : 7708.56,
+  "finish_ms" : 7729.14,
+  "attempt_ms" : 20.58
+}, {
+  "attempt_count" : 1,
+  "http_status" : 204,
+  "attempt_no" : 1,
+  "start_ms" : 8749.10,
+  "finish_ms" : 8765.26,
+  "attempt_ms" : 16.16
+}, {
+  "attempt_count" : 1,
+  "http_status" : 204,
+  "attempt_no" : 1,
+  "start_ms" : 9777.59,
+  "finish_ms" : 9787.97,
+  "attempt_ms" : 10.38
+}, {
+  "attempt_count" : 1,
+  "http_status" : 204,
+  "attempt_no" : 1,
+  "start_ms" : 10800.63,
+  "finish_ms" : 10816.00,
+  "attempt_ms" : 15.38
+}, {
+  "attempt_count" : 1,
+  "http_status" : 204,
+  "attempt_no" : 1,
+  "start_ms" : 11834.21,
+  "finish_ms" : 11855.37,
+  "attempt_ms" : 21.16
+}, {
+  "attempt_count" : 1,
+  "http_status" : 204,
+  "attempt_no" : 1,
+  "start_ms" : 12887.83,
+  "finish_ms" : 12904.24,
+  "attempt_ms" : 16.41
+}, {
+  "attempt_count" : 1,
+  "http_status" : 204,
+  "attempt_no" : 1,
+  "start_ms" : 13920.94,
+  "finish_ms" : 13939.47,
+  "attempt_ms" : 18.53
+}, {
+  "attempt_count" : 1,
+  "http_status" : 204,
+  "attempt_no" : 1,
+  "start_ms" : 14965.71,
+  "finish_ms" : 14982.01,
+  "attempt_ms" : 16.30
+}, {
+  "attempt_count" : 1,
+  "http_status" : 204,
+  "attempt_no" : 1,
+  "start_ms" : 15996.60,
+  "finish_ms" : 16009.77,
+  "attempt_ms" : 13.17
+}, {
+  "attempt_count" : 1,
+  "http_status" : 204,
+  "attempt_no" : 1,
+  "start_ms" : 17028.85,
+  "finish_ms" : 17042.37,
+  "attempt_ms" : 13.52
+}, {
+  "attempt_count" : 1,
+  "http_status" : 204,
+  "attempt_no" : 1,
+  "start_ms" : 18063.20,
+  "finish_ms" : 18134.25,
+  "attempt_ms" : 71.05
+}, {
+  "attempt_count" : 1,
+  "http_status" : 204,
+  "attempt_no" : 1,
+  "start_ms" : 19173.20,
+  "finish_ms" : 19191.60,
+  "attempt_ms" : 18.40
+}, {
+  "attempt_count" : 1,
+  "http_status" : 204,
+  "attempt_no" : 1,
+  "start_ms" : 20214.34,
+  "finish_ms" : 20233.00,
+  "attempt_ms" : 18.67
+}, {
+  "attempt_count" : 2,
+  "http_status" : 204,
+  "attempt_no" : 2,
+  "start_ms" : 21406.34,
+  "finish_ms" : 21419.05,
+  "attempt_ms" : 12.70
+} ]
