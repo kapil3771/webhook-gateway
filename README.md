@@ -6,6 +6,24 @@ The gateway stores incoming JSON in PostgreSQL, queues a delivery per enabled en
 
 A tenant can register an HTTPS receiver, send an event, inspect each delivery attempt, and replay a completed delivery. The gateway handles duplicate ingest requests, retry backoff, dead letters, and abandoned worker claims. A Python CLI forwards live tenant events to a local development server.
 
+## See it run locally
+
+[![Dashboard showing the failed attempt and successful retry](docs/demo.png)](docs/demo.mp4)
+
+**[Watch or download the 30-second demo](docs/demo.mp4)** · [Benchmark results and raw data](benchmarks/README.md)
+
+The recording uses the real dashboard, a local Spring Boot test server, PostgreSQL and a controlled HTTPS receiver. Two identical requests create one delivery. A 503 triggers a retry, a 204 completes it, and manual replay creates a new delivery. The final screen summarizes separate benchmark runs.
+
+To exercise signed delivery without provisioning a domain or cloud account, install Java 21 and Maven, start Docker, and run from the repository root:
+
+```sh
+mvn -DdeliveryBenchmark=true '-Dtest=M1IntegrationTest#measureSignedDeliveryBurst' test
+```
+
+This console run creates an isolated PostgreSQL container and a temporary TLS receiver, checks the results and writes `target/delivery.json`. Initial dependency and container downloads require internet access. The test fixture routes only its own test client to loopback. Normal delivery still requires a permitted public HTTPS destination.
+
+**Measured delivery run** · 40 submissions → 20 unique orders → 21 verified HTTPS attempts → 20 successful deliveries. A single paced endpoint took 20.23 seconds at p95 from enqueue to completion. See [how queueing affects latency](benchmarks/README.md#signed-delivery-burst).
+
 ## Architecture
 
 ```mermaid
@@ -127,4 +145,4 @@ Run the CLI tests with `python -m unittest discover -s cli -v`. Run the gateway 
 4. Replay the succeeded delivery. Show the new delivery ID and its link to the original.
 5. Start the CLI and a local receiver, send a fresh event, then show that the local receiver gets the original JSON.
 
-Record this walkthrough against a test tenant once the HTTPS deployment and controlled receiver are ready. Use the [benchmark guide](benchmarks/README.md) to reproduce the measured results.
+The [recording](docs/demo.mp4) covers steps 2–4. Use the [CLI tests](cli/test_webhook_forward.py) to exercise local forwarding independently.

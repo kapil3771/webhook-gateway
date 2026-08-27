@@ -13,6 +13,26 @@
 
 The local verification run passed 51 Java tests and 3 Python tests. Run `mvn verify` with Docker running and `python -m unittest discover -s cli -v` after installing the [CLI requirements](../cli/requirements.txt).
 
+## Signed delivery burst
+
+On December 19, 2026, one local run on the same M1 used Java 21, PostgreSQL 17 in Testcontainers and a loopback TLS receiver. The [opt-in integration benchmark](../src/test/java/gateway/delivery/M1IntegrationTest.java) uses MockMvc for authenticated ingestion. It submits 20 distinct orders twice each before starting one worker. The receiver returns 503 once and 204 thereafter. The harness calls the real worker poll method with a 500 ms delay between calls. It never advances the database clock or skips the endpoint cooldown.
+
+```sh
+mvn -DdeliveryBenchmark=true '-Dtest=M1IntegrationTest#measureSignedDeliveryBurst' test
+```
+
+After a successful run, compare `target/delivery.json` with the [recorded attempt rows](local-delivery.json). The test checks 20 events, 20 jobs, 21 valid HMACs, 20 distinct webhook IDs and 20 successful final states. The default suite skips this longer experiment.
+
+| PostgreSQL interval | Samples | p50 | p95 | Max |
+| --- | ---: | ---: | ---: | ---: |
+| Enqueue to first attempt | 20 | 9.78 s | 19.17 s | 20.21 s |
+| Attempt start to recorded finish | 21 | 18.40 ms | 83.02 ms | 88.15 ms |
+| Enqueue to successful finish | 20 | 10.82 s | 20.23 s | 21.42 s |
+
+Use nearest-rank percentiles, sorting the relevant field and taking position `ceil(p × sample count)` starting at 1. Use `start_ms` where `attempt_no = 1`, all `attempt_ms`, and `finish_ms` where `http_status = 204`, respectively. Times are relative to each job's creation unless measuring the attempt itself.
+
+**Why the long wait?** The endpoint has a one-second cooldown after each result. A burst queues behind earlier work. The 503 job finished its second attempt after 21.42 seconds, including queue wait and backoff. A fast local receiver alone cannot eliminate that delay. This small, single-endpoint run exercises the queue and retry policy. Public network latency, multi-endpoint capacity and sustained saturation remain unmeasured.
+
 ## Measured local baseline
 
 Measured on December 19, 2026, on an Apple M1 with 8 GB of RAM. The gateway and load generator ran on the host and PostgreSQL 17.12 ran in Docker Desktop. Java 21.0.1 and k6 2.4.0 were used. After a five-second warm-up, each measured workload ran once for 20 seconds in the order shown.
