@@ -199,6 +199,29 @@ class M1IntegrationTest {
     }
 
     @Test
+    void metricsDistinguishWaitingRetriesFromOverdueWork() throws Exception {
+        register();
+        ingest("{\"order\":3}");
+        var registry = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        try (var receiver = new TlsReceiver()) {
+            new DeliveryMetrics(jdbc).bindTo(registry);
+            var pending = registry.get("gateway.deliveries").tag("state", "pending").gauge();
+            var failed = registry.get("gateway.deliveries").tag("state", "failed").gauge();
+            var overdue = registry.get("gateway.oldest.due.seconds").gauge();
+            assertThat(pending.value()).isEqualTo(1);
+            receiver.server.enqueue(new MockResponse().setResponseCode(503));
+            worker(receiver, 5000).poll();
+            assertThat(pending.value()).isZero();
+            assertThat(failed.value()).isEqualTo(1);
+            assertThat(overdue.value()).isZero();
+            jdbc.execute("UPDATE deliveries SET next_attempt_at = now() - interval '10 seconds'");
+            assertThat(overdue.value()).isGreaterThanOrEqualTo(10);
+        } finally {
+            registry.close();
+        }
+    }
+
+    @Test
     void retriesATransientHttpsResponseAfterTheDueTimeWithTheSameDeliveryId() throws Exception {
         register();
         ingest("{\"order\":3}");
