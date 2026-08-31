@@ -8,3 +8,7 @@
 | An allowlisted hostname with private or unresolved DNS could be saved as an endpoint and would only fail during delivery. | Validate DNS at registration and on outbound resolution through one public-address policy. |
 | MockWebServer reconstructed the test request URL with its local hostname, so the new assertion compared a fixture address with the registered destination. | Verify the real TLS handshake and received path and signature. The API separately verifies the registered hostname. |
 | A forced database failure returned HTTP 401 because Spring Security challenged the internal error dispatch. | Permit internal error dispatches so an authenticated ingest failure returns its original 500 status. External requests still go through the normal authorization rules. |
+| A running Java process occupied host port 8080 and prevented the lab from starting. | Give the lab its own loopback ports 18080, 19090 and 13000. Leave development services alone. |
+| Mounting the whole Grafana provisioning directory hid its built-in alert and plugin folders. | Mount only the dashboard and datasource subdirectories and verify provisioning through Grafana. |
+| The metrics test tried to use SimpleMeterRegistry as an AutoCloseable and failed compilation. | Close the registry explicitly in a finally block. |
+| After a restart Grafana could still see the previous failed scrape even though the containers were healthy. | Poll for a successful Prometheus sample with a bounded timeout before checking the dashboard. |

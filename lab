@@ -1,0 +1,18 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+umask 077
+if [ ! -f .env.lab ]; then
+    tmp=$(mktemp .env.lab.XXXXXX)
+    trap 'rm -f "$tmp"' EXIT
+    for name in LAB_DB_PASSWORD LAB_OPERATOR_PASSWORD LAB_GRAFANA_PASSWORD GATEWAY_SIGNING_KEY; do
+        secret=$(openssl rand -hex 32)
+        printf '%s=%s\n' "$name" "$secret" >>"$tmp"
+    done
+    ln "$tmp" .env.lab
+    rm "$tmp"
+fi
+if [ "$#" -eq 0 ]; then
+    set -- up --build --wait
+fi
+exec docker compose --env-file .env.lab -f compose.lab.yaml "$@"
