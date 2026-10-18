@@ -12,3 +12,4 @@
 | Mounting the whole Grafana provisioning directory hid its built-in alert and plugin folders. | Mount only the dashboard and datasource subdirectories and verify provisioning through Grafana. |
 | The metrics test tried to use SimpleMeterRegistry as an AutoCloseable and failed compilation. | Close the registry explicitly in a finally block. |
 | After a restart Grafana could still see the previous failed scrape even though the containers were healthy. | Poll for a successful Prometheus sample with a bounded timeout before checking the dashboard. |
+| A manual restart check expected an ID field from GET /v1/events/{id}. | Fetch by the saved ID and compare the original payload, which is what this route returns. |

@@ -6,6 +6,8 @@ The gateway stores incoming JSON in PostgreSQL, queues a delivery per enabled en
 
 A tenant can register an HTTPS receiver, send an event, inspect each delivery attempt, and replay a completed delivery. The gateway handles duplicate ingest requests, retry backoff, dead letters, and abandoned worker claims. A Python CLI forwards live tenant events to a local development server.
 
+[Start the monitored stack with `./lab`](#one-command-local-lab) · [Watch the demo](docs/demo.mp4)
+
 ## See it run locally
 
 [![Dashboard showing the failed attempt and successful retry](docs/demo.png)](docs/demo.mp4)
@@ -43,7 +45,48 @@ The queue delivers at least once, so receivers can deduplicate automatic retries
 
 In the local ingest baseline, the gateway sustained **100 requests per second at 10.49 ms p95**, with all **2,001 accepted events** found in PostgreSQL. The workload used a tenant with zero endpoints. See the [test and benchmark evidence](benchmarks/README.md), the [design and milestone checklist](DESIGN.md), and the [failure log](FAILURES.md).
 
+## One-command local lab
+
+From the repo root on macOS or Linux with Docker Compose v2+ and OpenSSL installed, run:
+
+```sh
+./lab
+```
+
+Docker builds the Java 21 app and starts PostgreSQL, the gateway with its worker enabled, Prometheus and Grafana. The first build downloads images and Maven dependencies. The command waits for health checks. Allow two more 10-second scrapes for traffic rates.
+
+| Open locally | Access |
+| --- | --- |
+| [Gateway API and delivery dashboard](http://127.0.0.1:18080/dashboard/index.html) | API user `operator` with `LAB_OPERATOR_PASSWORD`. The dashboard requires a [tenant key](#tenant-api-keys). |
+| [Grafana](http://127.0.0.1:13000/) | Sign in as `admin` with `LAB_GRAFANA_PASSWORD`. The gateway dashboard opens automatically. |
+| [Prometheus targets](http://127.0.0.1:19090/targets) | Loopback only, no login. Look for the gateway target to be UP. |
+
+Find both passwords in the generated, Git-ignored `.env.lab`. Keep this file private and retain it across restarts. The database and Grafana initialize credentials on first use. Changing the file alone does not rotate them. Do not share Compose config output. The database and management listener have no host port. Metrics aggregate all tenants. Use this lab only on a trusted machine.
+
+Try a request on a fresh lab. Enter the operator password when prompted. The first event persists without an outbound send because no endpoints exist yet.
+
+```sh
+curl -fsS -u operator -H 'Content-Type: application/json' \
+  -d '{"type":"order.created","orderId":742}' http://127.0.0.1:18080/v1/events
+```
+
+For examples below, replace port 8080 with 18080. The lab supplies a default signing secret and an empty operator allowlist. To enable an approved test receiver, set `LAB_DESTINATIONS` in `.env.lab`, rerun `./lab`, and omit `signingKeyRef` to use the default. For separate named keys, explicitly map each key to the gateway service or use the host setup below. The local lab has no production network egress firewall.
+
+- `./lab ps` shows service health. `./lab logs --tail 50 gateway` helps diagnose startup.
+- `python3 monitoring/test_lab.py -v` checks the API boundary and every Grafana query. It sends deliberately malformed JSON to generate a 400 without creating a delivery.
+- `./lab down` removes containers and keeps data. Run `./lab` again to restart. Avoid `down -v` unless you intend to erase all lab volumes.
+
+### Reading the dashboard
+
+![Grafana showing the local restart and API traffic](docs/monitoring.png)
+
+Prometheus collects metrics every 10 seconds. Scrape health reports reachability. A drop to zero means collection failed. The delivery panel counts pending, in-flight, retrying and dead jobs. Oldest overdue time starts at the scheduled due time, so a retry waiting for backoff does not count. A slow endpoint can still delay a due job. Queue counts use separate PostgreSQL queries at scrape time and can miss short-lived states.
+
+The other panels track POST requests per second by status, JVM heap and active database connections. A quiet API may show no traffic data until the first request. The screenshot is a local functional check, separate from the [performance measurements](benchmarks/README.md).
+
 ## Run locally
+
+Use this alternative when running Java directly from your IDE or shell.
 
 Use Java 21, Maven, and Docker Compose. Set these environment variables in the shell running the app and Compose.
 
