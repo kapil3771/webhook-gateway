@@ -18,6 +18,12 @@ jobs:
           java-version: '21'
           cache: maven
       - run: mvn -B verify
+      - name: Package the verified JAR for Compose
+        run: docker build --build-context artifact=./target -t webhook-lab-gateway .
+      - run: ./lab up --no-build --wait
+      - run: python3 monitoring/test_lab.py -v
+      - if: always()
+        run: ./lab down
 
   forwarding-cli:
     runs-on: ubuntu-latest
@@ -30,13 +36,3 @@ jobs:
           cache-dependency-path: cli/requirements.txt
       - run: python -m pip install -r cli/requirements.txt
       - run: python -m unittest discover -s cli -v
-
-  monitoring:
-    runs-on: ubuntu-latest
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@v7.0.1
-      - run: ./lab
-      - run: python3 monitoring/test_lab.py -v
-      - if: always()
-        run: ./lab down

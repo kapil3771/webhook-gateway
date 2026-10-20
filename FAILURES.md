@@ -13,3 +13,4 @@
 | The metrics test tried to use SimpleMeterRegistry as an AutoCloseable and failed compilation. | Close the registry explicitly in a finally block. |
 | After a restart Grafana could still see the previous failed scrape even though the containers were healthy. | Poll for a successful Prometheus sample with a bounded timeout before checking the dashboard. |
 | A manual restart check expected an ID field from GET /v1/events/{id}. | Fetch by the saved ID and compare the original payload, which is what this route returns. |
+| The standalone CI Docker build could not resolve the Spring Boot parent from Maven Central even though the Java job completed verification. | Pass the Java job's verified target directory as the Docker artifact context and run Compose checks in that job. Local builds still compile from source. |
