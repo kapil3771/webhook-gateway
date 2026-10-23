@@ -15,6 +15,7 @@ if (!apiKey || !runId) {
 const accepted = new Counter('accepted_events');
 
 export const options = {
+    summaryTrendStats: ['med', 'p(95)', 'p(99)', 'max'],
     scenarios: {
         ingest: {
             executor: 'constant-arrival-rate',
@@ -63,7 +64,10 @@ export function handleSummary(data) {
         requestsPerSecond: values('http_reqs').rate ?? 0,
         failedRequestRate: values('http_req_failed').rate ?? 0,
         droppedIterations: values('dropped_iterations').count ?? 0,
-        p95Milliseconds: values('http_req_duration')['p(95)']
+        p50Milliseconds: values('http_req_duration').med,
+        p95Milliseconds: values('http_req_duration')['p(95)'],
+        p99Milliseconds: values('http_req_duration')['p(99)'],
+        maxMilliseconds: values('http_req_duration').max
     };
     const output = JSON.stringify(summary, null, 2) + '\n';
     if (__ENV.SUMMARY_PATH) return { stdout: output, [__ENV.SUMMARY_PATH]: output };
