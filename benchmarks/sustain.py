@@ -1,4 +1,5 @@
 """Run from repo root. Each invocation owns a disposable Compose project."""
+import argparse
 import base64
 import json
 import os
@@ -11,7 +12,6 @@ from uuid import uuid4
 
 K6 = "grafana/k6:2.4.0"
 PLAN = [(50, 10), (100, 180), (250, 30), (500, 30), (1000, 30), (2000, 30)]
-OUT = Path("target/sustained.json")
 
 
 def output(*args):
@@ -89,22 +89,27 @@ def run(project, name, port, ids, rate, duration):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--confirm", action="store_true",
+                        help="repeat only the warm-up and sustained stage in a new project")
+    confirm = parser.parse_args().confirm
+    result = Path("target/confirmation.json" if confirm else "target/sustained.json")
     name = "load-" + uuid4().hex[:12]
     project = ["docker", "compose", "-p", name, "-f", "compose.lab.yaml", "-f", "benchmarks/compose.yaml"]
     for variable in ("LAB_DB_PASSWORD", "LAB_OPERATOR_PASSWORD", "LAB_GRAFANA_PASSWORD", "GATEWAY_SIGNING_KEY"):
         os.environ[variable] = secrets.token_hex(32)
-    OUT.parent.mkdir(exist_ok=True)
+    result.parent.mkdir(exist_ok=True)
     sp.run(["docker", "pull", K6], check=True)
     rows = []
     try:
         sp.run([*project, "up", "--build", "--wait", "gateway"], check=True)
         port = output(*project, "port", "gateway", "8080").split(":")[-1]
         ids = {s: output(*project, "ps", "-q", s) for s in ("gateway", "postgres")}
-        for rate, seconds in PLAN:
+        for rate, seconds in (PLAN[:2] if confirm else PLAN):
             print(f"Starting {rate}/s for {seconds}s", flush=True)
             row = run(project, name, port, ids, rate, seconds)
             rows.append(row)
-            OUT.write_text(json.dumps(rows, indent=2) + "\n")
+            result.write_text(json.dumps(rows, indent=2) + "\n")
             print(row["accepted"], row["passed"], flush=True)
     finally:
         sp.run([*project, "down", "-v"], check=True)
