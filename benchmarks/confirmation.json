@@ -1,0 +1,299 @@
+[
+  {
+    "targetRequestsPerSecond": 50,
+    "accepted": 500,
+    "requests": 500,
+    "requestsPerSecond": 49.997356159805214,
+    "failedRequestRate": 0,
+    "droppedIterations": 0,
+    "p50Milliseconds": 4.4162704999999995,
+    "p95Milliseconds": 12.971022949999952,
+    "p99Milliseconds": 35.95753075,
+    "maxMilliseconds": 83.151542,
+    "seconds": 10,
+    "exit": 0,
+    "samples": [
+      {
+        "seconds": 5.17,
+        "gatewayCores": 0.577,
+        "gatewayMiB": 225.5,
+        "postgresCores": 0.08,
+        "postgresMiB": 105.6
+      },
+      {
+        "seconds": 10.36,
+        "gatewayCores": 0.323,
+        "gatewayMiB": 229.1,
+        "postgresCores": 0.058,
+        "postgresMiB": 106.4
+      }
+    ],
+    "events": 500,
+    "pending": 500,
+    "passed": true
+  },
+  {
+    "targetRequestsPerSecond": 100,
+    "accepted": 17982,
+    "requests": 17982,
+    "requestsPerSecond": 99.89481300845212,
+    "failedRequestRate": 0,
+    "droppedIterations": 18,
+    "p50Milliseconds": 2.207625,
+    "p95Milliseconds": 5.562631549999997,
+    "p99Milliseconds": 35.09166528999995,
+    "maxMilliseconds": 365.285292,
+    "seconds": 180,
+    "exit": 99,
+    "samples": [
+      {
+        "seconds": 5.17,
+        "gatewayCores": 1.277,
+        "gatewayMiB": 235.0,
+        "postgresCores": 0.331,
+        "postgresMiB": 111.9
+      },
+      {
+        "seconds": 10.34,
+        "gatewayCores": 0.553,
+        "gatewayMiB": 236.2,
+        "postgresCores": 0.09,
+        "postgresMiB": 113.4
+      },
+      {
+        "seconds": 15.49,
+        "gatewayCores": 0.398,
+        "gatewayMiB": 236.8,
+        "postgresCores": 0.085,
+        "postgresMiB": 113.2
+      },
+      {
+        "seconds": 20.67,
+        "gatewayCores": 0.467,
+        "gatewayMiB": 236.8,
+        "postgresCores": 0.149,
+        "postgresMiB": 115.2
+      },
+      {
+        "seconds": 25.86,
+        "gatewayCores": 0.31,
+        "gatewayMiB": 237.2,
+        "postgresCores": 0.105,
+        "postgresMiB": 118.4
+      },
+      {
+        "seconds": 31.0,
+        "gatewayCores": 0.285,
+        "gatewayMiB": 236.9,
+        "postgresCores": 0.076,
+        "postgresMiB": 136.0
+      },
+      {
+        "seconds": 36.21,
+        "gatewayCores": 0.28,
+        "gatewayMiB": 236.9,
+        "postgresCores": 0.13,
+        "postgresMiB": 137.8
+      },
+      {
+        "seconds": 41.37,
+        "gatewayCores": 0.178,
+        "gatewayMiB": 237.2,
+        "postgresCores": 0.085,
+        "postgresMiB": 138.1
+      },
+      {
+        "seconds": 46.55,
+        "gatewayCores": 0.205,
+        "gatewayMiB": 237.2,
+        "postgresCores": 0.083,
+        "postgresMiB": 140.1
+      },
+      {
+        "seconds": 51.73,
+        "gatewayCores": 0.365,
+        "gatewayMiB": 237.8,
+        "postgresCores": 0.077,
+        "postgresMiB": 141.3
+      },
+      {
+        "seconds": 56.91,
+        "gatewayCores": 0.236,
+        "gatewayMiB": 238.1,
+        "postgresCores": 0.091,
+        "postgresMiB": 142.5
+      },
+      {
+        "seconds": 62.08,
+        "gatewayCores": 0.205,
+        "gatewayMiB": 240.2,
+        "postgresCores": 0.075,
+        "postgresMiB": 143.9
+      },
+      {
+        "seconds": 67.22,
+        "gatewayCores": 0.217,
+        "gatewayMiB": 239.9,
+        "postgresCores": 0.105,
+        "postgresMiB": 144.7
+      },
+      {
+        "seconds": 72.51,
+        "gatewayCores": 0.154,
+        "gatewayMiB": 241.4,
+        "postgresCores": 0.108,
+        "postgresMiB": 145.3
+      },
+      {
+        "seconds": 77.66,
+        "gatewayCores": 0.231,
+        "gatewayMiB": 240.8,
+        "postgresCores": 0.097,
+        "postgresMiB": 146.6
+      },
+      {
+        "seconds": 82.85,
+        "gatewayCores": 0.212,
+        "gatewayMiB": 243.1,
+        "postgresCores": 0.148,
+        "postgresMiB": 147.3
+      },
+      {
+        "seconds": 88.01,
+        "gatewayCores": 0.191,
+        "gatewayMiB": 242.7,
+        "postgresCores": 0.107,
+        "postgresMiB": 148.4
+      },
+      {
+        "seconds": 93.15,
+        "gatewayCores": 0.156,
+        "gatewayMiB": 243.5,
+        "postgresCores": 0.086,
+        "postgresMiB": 149.4
+      },
+      {
+        "seconds": 98.33,
+        "gatewayCores": 0.311,
+        "gatewayMiB": 242.8,
+        "postgresCores": 0.134,
+        "postgresMiB": 150.5
+      },
+      {
+        "seconds": 103.58,
+        "gatewayCores": 0.249,
+        "gatewayMiB": 243.1,
+        "postgresCores": 0.117,
+        "postgresMiB": 151.6
+      },
+      {
+        "seconds": 108.76,
+        "gatewayCores": 0.143,
+        "gatewayMiB": 243.2,
+        "postgresCores": 0.101,
+        "postgresMiB": 152.5
+      },
+      {
+        "seconds": 113.97,
+        "gatewayCores": 0.223,
+        "gatewayMiB": 243.3,
+        "postgresCores": 0.1,
+        "postgresMiB": 154.1
+      },
+      {
+        "seconds": 119.27,
+        "gatewayCores": 0.323,
+        "gatewayMiB": 244.3,
+        "postgresCores": 0.232,
+        "postgresMiB": 171.6
+      },
+      {
+        "seconds": 124.43,
+        "gatewayCores": 0.249,
+        "gatewayMiB": 244.8,
+        "postgresCores": 0.102,
+        "postgresMiB": 173.4
+      },
+      {
+        "seconds": 129.59,
+        "gatewayCores": 0.136,
+        "gatewayMiB": 244.9,
+        "postgresCores": 0.099,
+        "postgresMiB": 174.4
+      },
+      {
+        "seconds": 134.76,
+        "gatewayCores": 0.143,
+        "gatewayMiB": 244.6,
+        "postgresCores": 0.1,
+        "postgresMiB": 175.3
+      },
+      {
+        "seconds": 139.89,
+        "gatewayCores": 0.131,
+        "gatewayMiB": 244.4,
+        "postgresCores": 0.102,
+        "postgresMiB": 176.6
+      },
+      {
+        "seconds": 145.04,
+        "gatewayCores": 0.135,
+        "gatewayMiB": 244.3,
+        "postgresCores": 0.098,
+        "postgresMiB": 177.9
+      },
+      {
+        "seconds": 150.2,
+        "gatewayCores": 0.123,
+        "gatewayMiB": 245.1,
+        "postgresCores": 0.103,
+        "postgresMiB": 178.2
+      },
+      {
+        "seconds": 155.35,
+        "gatewayCores": 0.126,
+        "gatewayMiB": 244.2,
+        "postgresCores": 0.1,
+        "postgresMiB": 179.3
+      },
+      {
+        "seconds": 160.5,
+        "gatewayCores": 0.131,
+        "gatewayMiB": 244.5,
+        "postgresCores": 0.095,
+        "postgresMiB": 180.3
+      },
+      {
+        "seconds": 165.63,
+        "gatewayCores": 0.111,
+        "gatewayMiB": 244.4,
+        "postgresCores": 0.105,
+        "postgresMiB": 181.3
+      },
+      {
+        "seconds": 170.77,
+        "gatewayCores": 0.149,
+        "gatewayMiB": 244.6,
+        "postgresCores": 0.102,
+        "postgresMiB": 181.9
+      },
+      {
+        "seconds": 175.91,
+        "gatewayCores": 0.133,
+        "gatewayMiB": 244.4,
+        "postgresCores": 0.097,
+        "postgresMiB": 183.1
+      },
+      {
+        "seconds": 181.07,
+        "gatewayCores": 0.143,
+        "gatewayMiB": 244.0,
+        "postgresCores": 0.096,
+        "postgresMiB": 183.8
+      }
+    ],
+    "events": 17982,
+    "pending": 17982,
+    "passed": false
+  }
+]

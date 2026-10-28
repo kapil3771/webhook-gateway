@@ -13,6 +13,35 @@
 
 The local verification run passed 51 Java tests and 3 Python tests. Run `mvn verify` with Docker running and `python -m unittest discover -s cli -v` after installing the [CLI requirements](../cli/requirements.txt).
 
+## Sustained ingest and enqueue
+
+Run from the repository root with Python 3.11+, Docker Compose 2.24.4+ (for `!override`) and Linux containers using cgroup v2. Reserve several hundred MB for database growth in addition to image space. The script creates an isolated Compose project, starts PostgreSQL and the gateway, and runs k6 on the same Docker network. It requires image and dependency downloads on first use. It leaves your normal lab and database untouched.
+
+```sh
+python3 benchmarks/test_sustain.py -v
+python3 benchmarks/sustain.py
+python3 benchmarks/sustain.py --confirm
+python3 -m venv target/plots
+target/plots/bin/python -m pip install matplotlib==3.11.2
+target/plots/bin/python benchmarks/plot.py target/sustained.json
+```
+
+The [runner](sustain.py) writes `target/sustained.json` after each stage. The [plotter](plot.py) verifies the complete stage sequence and writes `throughput.png` and `resources.png` beside its input. To regenerate the checked-in figures alone, use `benchmarks/sustained.json` as input. Allow about six minutes plus setup for the primary run. The optional `--confirm` command repeats the 10-second warm-up and 180-second stage in a fresh project, writing `target/confirmation.json`. The figures use only the primary run. Only its randomly named project and temporary volumes are removed at exit.
+
+### How to interpret the numbers
+
+- Each stage gets a fresh tenant, a new bearer key and one inert endpoint fixture inserted directly into the database. No outbound network delivery occurs. k6 sends a small JSON body, `{"benchmark":"load"}`, to `POST /v1/events` with a different idempotency key each time. The API authenticates, stores the bytes and inserts one pending delivery in a transaction. The response check requires HTTP 202 and a string event ID.
+- The worker is disabled to isolate writes. The same database and JVM stay up across stages. Previous tenants' rows accumulate, and a separate SQL count per tenant checks accepted responses against committed events and pending jobs. A mismatch stops the run. Equal counts are a reconciliation check, not a per-ID audit.
+- k6 uses constant arrivals, 20 preallocated virtual users and a maximum of 80. A dropped iteration is a request the generator did not start. The observed rate counts HTTP requests actually made. Latency measures k6 HTTP request duration for issued requests, including response transfer. It excludes dropped iterations and time waiting for webhook delivery.
+- The pass rule requires all requests accepted, no HTTP failures or dropped iterations, p95 below 250 ms and successful k6 thresholds. A threshold failure (k6 exit 99) sets `passed` to false so the remaining overload probes can still run. The runner exiting successfully means data collection completed. Inspect each stage’s `passed` flag for performance acceptance. Treat the three-minute stage separately from the short probes. A single staircase cannot establish maximum sustainable throughput or exclude a memory leak.
+- CPU cores are the change in each container's `cpu.stat` usage divided by elapsed time. A value of 1 means one fully used logical CPU. `memory.current` includes cache and non-heap memory. Samples occur roughly every five seconds during k6 execution, including small startup overhead. Peaks are sampled maxima. The resource chart concatenates nominal stage durations and omits inter-stage setup. It excludes the load generator's own usage.
+
+### Recorded environment and limitations
+
+Measured December 19, 2026, on an Apple M1 with 8 GB RAM. Docker Desktop exposed 8 logical CPUs and 3,918 MiB to the Linux VM. Gateway revision `b7462d8` ran on Temurin 21.0.13.1 with PostgreSQL 17.12 and k6 2.4.0 (linux/arm64). The regular Compose lab and unrelated local services stayed up. The database, gateway and generator shared this machine. No public network or receiver participated.
+
+[Results and charts](../README.md#sustained-load-and-performance-profile) · [Primary run](sustained.json) · [Independent repeat](confirmation.json)
+
 ## Signed delivery burst
 
 On December 19, 2026, one local run on the same M1 used Java 21, PostgreSQL 17 in Testcontainers and a loopback TLS receiver. The [opt-in integration benchmark](../src/test/java/gateway/delivery/M1IntegrationTest.java) uses MockMvc for authenticated ingestion. It submits 20 distinct orders twice each before starting one worker. The receiver returns 503 once and 204 thereafter. The harness calls the real worker poll method with a 500 ms delay between calls. It never advances the database clock or skips the endpoint cooldown.

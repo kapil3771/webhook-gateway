@@ -26,6 +26,30 @@ This console run creates an isolated PostgreSQL container and a temporary TLS re
 
 **Measured delivery run** · 40 submissions → 20 unique orders → 21 verified HTTPS attempts → 20 successful deliveries. A single paced endpoint took 20.23 seconds at p95 from enqueue to completion. See [how queueing affects latency](benchmarks/README.md#signed-delivery-burst).
 
+## Sustained load and performance profile
+
+**126,977 requests accepted · 126,977 events stored · 126,977 jobs queued.** This local k6 run exercised authenticated ingestion with one endpoint per tenant and the worker paused. Each stage used a fresh tenant. The totals exclude warm-up. All issued requests returned HTTP 202 with an event ID. k6 skipped 3,527 scheduled starts across these five stages.
+
+| Target req/s | Duration | Observed req/s | Accepted | Dropped starts | p50 ms | p95 ms | p99 ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 180 s | 99.86 | 17,974 | 26 | 2.21 | 4.93 | 27.47 |
+| 250 | 30 s | 242.46 | 7,277 | 224 | 1.51 | 13.68 | 95.42 |
+| 500 | 30 s | 498.72 | 14,965 | 36 | 1.02 | 2.70 | 20.89 |
+| 1,000 | 30 s | 991.26 | 29,741 | 260 | 0.87 | 4.06 | 21.76 |
+| 2,000 | 30 s | 1,900.55 | 57,020 | 2,981 | 0.93 | 17.16 | 93.08 |
+
+![Observed HTTP throughput and percentile latency at five target rates](benchmarks/throughput.png)
+
+**Fresh-database repeat.** At 100 req/s for another 180 seconds, k6 measured 99.89 req/s and 5.56 ms p95. All 17,982 issued requests committed both rows. There were 18 dropped starts. This [confirmation run](benchmarks/confirmation.json) is separate from the table and graphs.
+
+**Where the test fell short.** Every stage above missed the zero-drop criterion. During the 2,000 req/s probe, k6 reported that all 80 virtual users were busy. The measured latency covers requests that started. It cannot account for those missed arrivals or establish the gateway's maximum sustainable capacity.
+
+![Gateway and PostgreSQL CPU and memory samples during the workload](benchmarks/resources.png)
+
+**Resource use.** In the highest-rate probe, the gateway peaked at 0.93 sampled CPU cores and 286 MiB. PostgreSQL peaked at 0.87 cores and 548.6 MiB. Its memory includes file cache, and committed rows accumulated throughout the run. These figures describe the whole containers. Webhook delivery latency is measured [separately](benchmarks/README.md#signed-delivery-burst).
+
+[Reproduce the run](benchmarks/README.md#sustained-ingest-and-enqueue) · [Raw k6 summaries and samples](benchmarks/sustained.json)
+
 ## Architecture
 
 ```mermaid
@@ -43,7 +67,7 @@ flowchart LR
 
 The queue delivers at least once, so receivers can deduplicate automatic retries by webhook ID. A manual replay gets a new ID. The live CLI stream can miss events during a disconnect.
 
-In the local ingest baseline, the gateway sustained **100 requests per second at 10.49 ms p95**, with all **2,001 accepted events** found in PostgreSQL. The workload used a tenant with zero endpoints. See the [test and benchmark evidence](benchmarks/README.md), the [design and milestone checklist](DESIGN.md), and the [failure log](FAILURES.md).
+For the earlier 20-second baseline without endpoints, see the [test and benchmark evidence](benchmarks/README.md), the [design and milestone checklist](DESIGN.md), and the [failure log](FAILURES.md).
 
 ## One-command local lab
 
