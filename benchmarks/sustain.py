@@ -55,10 +55,13 @@ def run(project, name, port, ids, rate, duration):
     # The worker is off. No network calls to this inert test destination.
     sql(project, f"""INSERT INTO endpoints (id,tenant_id,url,signing_key_ref)
         VALUES (gen_random_uuid(),'{tenant}','https://load.invalid/hook','GATEWAY_SIGNING_KEY')""")
+    # Budget one VU for each 250 ms of in-flight work at the target rate.
+    preallocated_vus = max(80, (rate + 3) // 4)
     args = ["docker", "run", "--rm", "--network", name + "_default",
             "-v", f"{Path('benchmarks/ingest.js').resolve()}:/ingest.js:ro",
             "-e", "GATEWAY_API_KEY", "-e", "BASE_URL=http://gateway:8080",
-            "-e", f"RATE={rate}", "-e", f"DURATION={duration}s", "-e", "RUN_ID=load",
+            "-e", f"RATE={rate}", "-e", f"PREALLOCATED_VUS={preallocated_vus}",
+            "-e", f"DURATION={duration}s", "-e", "RUN_ID=load",
             K6, "run", "--quiet", "--no-usage-report", "/ingest.js"]
     previous = sample(ids)
     start = time.monotonic()

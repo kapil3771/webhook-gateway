@@ -5,6 +5,7 @@ import { Counter } from 'k6/metrics';
 
 const rate = Number(__ENV.RATE || '25');
 const baseUrl = (__ENV.BASE_URL || 'http://127.0.0.1:8080').replace(/\/$/, '');
+const vus = Number(__ENV.PREALLOCATED_VUS || '20');
 const apiKey = __ENV.GATEWAY_API_KEY;
 const runId = __ENV.RUN_ID;
 
@@ -22,8 +23,8 @@ export const options = {
             rate,
             timeUnit: '1s',
             duration: __ENV.DURATION || '20s',
-            preAllocatedVUs: 20,
-            maxVUs: 80
+            preAllocatedVUs: vus,
+            maxVUs: __ENV.PREALLOCATED_VUS ? vus : 80
         }
     },
     thresholds: {
@@ -59,6 +60,7 @@ export function handleSummary(data) {
     const values = name => data.metrics[name]?.values ?? {};
     const summary = {
         targetRequestsPerSecond: rate,
+        preallocatedVUs: vus,
         accepted: values('accepted_events').count ?? 0,
         requests: values('http_reqs').count ?? 0,
         requestsPerSecond: values('http_reqs').rate ?? 0,
