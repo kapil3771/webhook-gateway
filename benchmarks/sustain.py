@@ -56,7 +56,7 @@ def run(project, name, port, ids, rate, duration):
     sql(project, f"""INSERT INTO endpoints (id,tenant_id,url,signing_key_ref)
         VALUES (gen_random_uuid(),'{tenant}','https://load.invalid/hook','GATEWAY_SIGNING_KEY')""")
     # Budget one VU for each 250 ms of in-flight work at the target rate.
-    preallocated_vus = max(80, (rate + 3) // 4)
+    preallocated_vus = max(256, (rate + 3) // 4)
     args = ["docker", "run", "--rm", "--network", name + "_default",
             "-v", f"{Path('benchmarks/ingest.js').resolve()}:/ingest.js:ro",
             "-e", "GATEWAY_API_KEY", "-e", "BASE_URL=http://gateway:8080",
