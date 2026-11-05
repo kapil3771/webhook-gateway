@@ -28,27 +28,25 @@ This console run creates an isolated PostgreSQL container and a temporary TLS re
 
 ## Sustained load and performance profile
 
-**126,977 requests accepted · 126,977 events stored · 126,977 jobs queued.** This local k6 run exercised authenticated ingestion with one endpoint per tenant and the worker paused. Each stage used a fresh tenant. The totals exclude warm-up. All issued requests returned HTTP 202 with an event ID. k6 skipped 3,527 scheduled starts across these five stages.
+**126,377 requests accepted · 126,377 events stored · 126,377 jobs queued.** This local k6 run exercised authenticated ingestion with one endpoint per tenant and the worker paused. k6 issued 126,384 HTTP requests. Accepted responses returned HTTP 202 with an event ID. k6 skipped 4,119 scheduled starts across the five measured stages. Totals exclude warm-up.
 
-| Target req/s | Duration | Observed req/s | Accepted | Dropped starts | p50 ms | p95 ms | p99 ms |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 100 | 180 s | 99.86 | 17,974 | 26 | 2.21 | 4.93 | 27.47 |
-| 250 | 30 s | 242.46 | 7,277 | 224 | 1.51 | 13.68 | 95.42 |
-| 500 | 30 s | 498.72 | 14,965 | 36 | 1.02 | 2.70 | 20.89 |
-| 1,000 | 30 s | 991.26 | 29,741 | 260 | 0.87 | 4.06 | 21.76 |
-| 2,000 | 30 s | 1,900.55 | 57,020 | 2,981 | 0.93 | 17.16 | 93.08 |
+| Target req/s | Duration | VUs | Observed req/s | Accepted | HTTP failure rate | Dropped starts | p50 ms | p95 ms | p99 ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 180 s | 256 | 100.00 | 18,000 | 0.00% | 0 | 2.30 | 14.47 | 324.44 |
+| 250 | 30 s | 256 | 244.49 | 7,328 | 0.10% | 166 | 1.27 | 494.20 | 1750.07 |
+| 500 | 30 s | 256 | 499.95 | 14,999 | 0.00% | 0 | 1.05 | 2.43 | 8.48 |
+| 1,000 | 30 s | 256 | 1,000.02 | 30,001 | 0.00% | 0 | 1.01 | 3.65 | 16.38 |
+| 2,000 | 30 s | 500 | 1,868.25 | 56,049 | 0.00% | 3,953 | 1.24 | 246.65 | 875.59 |
 
-![Observed HTTP throughput and percentile latency at five target rates](benchmarks/throughput.png)
+![Observed throughput, dropped starts and percentile latency at five rates](benchmarks/throughput.png)
 
-**Fresh-database repeat.** At 100 req/s for another 180 seconds, k6 measured 99.89 req/s and 5.56 ms p95. All 17,982 issued requests committed both rows. There were 18 dropped starts. This [confirmation run](benchmarks/confirmation.json) is separate from the table and graphs.
+The original generator started with 20 virtual users and capped the pool at 80. It reached that cap at 2,000 requests/s. An intermediate run with 80 preallocated users also reached the cap at 100 requests/s and missed 159 starts there. The current configuration preallocates 256 to 500 VUs according to the stage. The 180-second stage went from 26 to 0 missed starts, and the 2,000 requests/s stage went from 2,981 to 3,953. The zero-drop rule still applies. These runs measure local enqueue performance.
 
-**Where the test fell short.** Every stage above missed the zero-drop criterion. During the 2,000 req/s probe, k6 reported that all 80 virtual users were busy. The measured latency covers requests that started. It cannot account for those missed arrivals or establish the gateway's maximum sustainable capacity.
+![Gateway and PostgreSQL CPU and memory during the workload](benchmarks/resources.png)
 
-![Gateway and PostgreSQL CPU and memory samples during the workload](benchmarks/resources.png)
+In the highest-rate probe the gateway peaked at 1.69 sampled CPU cores and 354.7 MiB. PostgreSQL peaked at 1.31 cores and 512.2 MiB. Container memory includes file cache. Committed rows accumulated across the stages. See the [signed-delivery benchmark](benchmarks/README.md#signed-delivery-burst) for outbound HTTPS timings.
 
-**Resource use.** In the highest-rate probe, the gateway peaked at 0.93 sampled CPU cores and 286 MiB. PostgreSQL peaked at 0.87 cores and 548.6 MiB. Its memory includes file cache, and committed rows accumulated throughout the run. These figures describe the whole containers. Webhook delivery latency is measured [separately](benchmarks/README.md#signed-delivery-burst).
-
-[Reproduce the run](benchmarks/README.md#sustained-ingest-and-enqueue) · [Raw k6 summaries and samples](benchmarks/sustained.json)
+[Reproduce the run](benchmarks/README.md#sustained-ingest-and-enqueue) · [Raw measurements](benchmarks/sustained.json)
 
 ## Architecture
 

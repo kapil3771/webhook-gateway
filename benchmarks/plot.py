@@ -50,8 +50,9 @@ for ax in (rate, latency):
     ax.set_xlabel("Target requests/s", labelpad=9)
 rate.bar(x, targets, width=.7, color="#d5e3f5", label="Target")
 bars = rate.bar(x, actual, width=.42, color=blue, label="Observed")
-rate.bar_label(bars, fmt="%.0f", padding=4, fontsize=9)
-rate.set_ylim(0, max(targets + actual) * 1.18)
+rate.bar_label(bars, labels=[f"{r['requestsPerSecond']:.0f}\n{r['droppedIterations']:,} dropped"
+                            for r in rows], padding=4, fontsize=8)
+rate.set_ylim(0, max(targets + actual) * 1.32)
 rate.legend(frameon=False, loc="upper left")
 for pct, color in [(50, teal), (95, blue), (99, orange)]:
     latency.semilogy(x, [row[f"p{pct}Milliseconds"] for row in rows],
