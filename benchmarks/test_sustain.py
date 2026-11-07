@@ -1,12 +1,26 @@
 import unittest
+from unittest.mock import patch
 
-from sustain import verify
+from sustain import profile, verify
 
 
 class ResultTest(unittest.TestCase):
     def setUp(self):
         self.row = dict(accepted=100, events=100, pending=100, requests=100,
                         exit=0, droppedIterations=0, failedRequestRate=0, p95Milliseconds=10)
+
+    @patch("sustain.output", return_value=(
+        '# HELP unrelated Example\n'
+        'hikaricp_connections_pending{pool="main"} 7\n'
+        'jvm_gc_pause_seconds_max{cause="young"} 0.008\n'
+        'jvm_gc_pause_seconds_max{cause="mixed"} 0.014\n'
+        'http_server_requests_seconds_count{uri="/v1/events"} 100\n'
+    ))
+    def test_profile_tracks_only_pool_and_gc_metrics(self, scrape):
+        self.assertEqual(profile("test"), {
+            "hikaricp_connections_pending": 7,
+            "jvm_gc_pause_seconds_max": 0.014,
+        })
 
     def test_complete_stage(self):
         self.assertTrue(verify(self.row))

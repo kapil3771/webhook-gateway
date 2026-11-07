@@ -69,6 +69,8 @@ export function handleSummary(data) {
         p50Milliseconds: values('http_req_duration').med,
         p95Milliseconds: values('http_req_duration')['p(95)'],
         p99Milliseconds: values('http_req_duration')['p(99)'],
+        waitingP95Milliseconds: values('http_req_waiting')['p(95)'],
+        blockedP95Milliseconds: values('http_req_blocked')['p(95)'],
         maxMilliseconds: values('http_req_duration').max
     };
     const output = JSON.stringify(summary, null, 2) + '\n';

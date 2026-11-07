@@ -5,3 +5,4 @@ services:
       - "127.0.0.1::8080"
     environment:
       GATEWAY_DELIVERY_ENABLED: "false"
+      SPRING_DATASOURCE_HIKARI_MAXIMUMPOOLSIZE: ${BENCHMARK_DB_POOL:-20}

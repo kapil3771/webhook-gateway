@@ -32,6 +32,20 @@ def sample(ids):
     return values
 
 
+def profile(container):
+    metrics = output("docker", "exec", container, "wget", "-qO-",
+                     "http://127.0.0.1:9091/actuator/prometheus")
+    wanted = ("hikaricp_connections_active", "hikaricp_connections_pending",
+              "hikaricp_connections_acquire_seconds_max",
+              "hikaricp_connections_timeout_total", "jvm_gc_pause_seconds_max")
+    result = {}
+    for line in metrics.splitlines():
+        metric = line.split("{", 1)[0]
+        if metric in wanted:
+            result[metric] = max(result.get(metric, 0), float(line.split()[-1]))
+    return result
+
+
 def verify(row):
     if not (row["accepted"] == row["events"] == row["pending"]):
         raise RuntimeError("Acceptance, stored event and pending job counts differ")
@@ -79,6 +93,7 @@ def run(project, name, port, ids, rate, duration):
                     point[service + "Cores"] = round((cpu - old_cpu) / 1e6 / (now - then), 3)
                     point[service + "MiB"] = round(memory / 2**20, 1)
                 previous = current
+                point.update(profile(ids["gateway"]))
                 samples.append(point)
     if proc.returncode not in (0, 99):
         raise RuntimeError(f"k6 failed with exit {proc.returncode}")
@@ -93,10 +108,19 @@ def run(project, name, port, ids, rate, duration):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--confirm", action="store_true",
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--confirm", action="store_true",
                         help="repeat only the warm-up and sustained stage in a new project")
-    confirm = parser.parse_args().confirm
+    mode.add_argument("--profile", type=int, choices=(10, 20),
+                        help="measure 250 and 2000 requests/s with this JDBC pool size")
+    options = parser.parse_args()
+    confirm = options.confirm
+    os.environ["BENCHMARK_DB_POOL"] = str(options.profile or 20)
     result = Path("target/confirmation.json" if confirm else "target/sustained.json")
+    plan = PLAN[:2] if confirm else PLAN
+    if options.profile:
+        plan = [PLAN[0], PLAN[2], PLAN[-1]]
+        result = Path(f"target/profile-{options.profile}.json")
     name = "load-" + uuid4().hex[:12]
     project = ["docker", "compose", "-p", name, "-f", "compose.lab.yaml", "-f", "benchmarks/compose.yaml"]
     for variable in ("LAB_DB_PASSWORD", "LAB_OPERATOR_PASSWORD", "LAB_GRAFANA_PASSWORD", "GATEWAY_SIGNING_KEY"):
@@ -108,7 +132,7 @@ def main():
         sp.run([*project, "up", "--build", "--wait", "gateway"], check=True)
         port = output(*project, "port", "gateway", "8080").split(":")[-1]
         ids = {s: output(*project, "ps", "-q", s) for s in ("gateway", "postgres")}
-        for rate, seconds in (PLAN[:2] if confirm else PLAN):
+        for rate, seconds in plan:
             print(f"Starting {rate}/s for {seconds}s", flush=True)
             row = run(project, name, port, ids, rate, seconds)
             rows.append(row)
