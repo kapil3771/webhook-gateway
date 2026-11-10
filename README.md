@@ -28,23 +28,25 @@ This console run creates an isolated PostgreSQL container and a temporary TLS re
 
 ## Sustained load and performance profile
 
-**126,377 requests accepted · 126,377 events stored · 126,377 jobs queued.** This local k6 run exercised authenticated ingestion with one endpoint per tenant and the worker paused. k6 issued 126,384 HTTP requests. Accepted responses returned HTTP 202 with an event ID. k6 skipped 4,119 scheduled starts across the five measured stages. Totals exclude warm-up.
+**128,420 requests accepted · 128,420 events stored · 128,420 jobs queued.** This local k6 run exercised authenticated ingestion with one endpoint per tenant and the worker paused. k6 issued 128,454 HTTP requests. Accepted responses returned HTTP 202 with an event ID. k6 skipped 1,496 scheduled starts across the five measured stages. Totals exclude warm-up.
 
 | Target req/s | Duration | VUs | Observed req/s | Accepted | HTTP failure rate | Dropped starts | p50 ms | p95 ms | p99 ms |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 100 | 180 s | 256 | 100.00 | 18,000 | 0.00% | 0 | 2.30 | 14.47 | 324.44 |
-| 250 | 30 s | 256 | 244.49 | 7,328 | 0.10% | 166 | 1.27 | 494.20 | 1750.07 |
-| 500 | 30 s | 256 | 499.95 | 14,999 | 0.00% | 0 | 1.05 | 2.43 | 8.48 |
-| 1,000 | 30 s | 256 | 1,000.02 | 30,001 | 0.00% | 0 | 1.01 | 3.65 | 16.38 |
-| 2,000 | 30 s | 500 | 1,868.25 | 56,049 | 0.00% | 3,953 | 1.24 | 246.65 | 875.59 |
+| 100 | 180 s | 256 | 100.01 | 18,001 | 0.00% | 0 | 2.19 | 5.19 | 17.02 |
+| 250 | 30 s | 256 | 250.01 | 7,501 | 0.00% | 0 | 1.26 | 3.17 | 5.16 |
+| 500 | 30 s | 256 | 436.46 | 13,708 | 0.25% | 703 | 1.51 | 538.65 | 2174.95 |
+| 1,000 | 30 s | 256 | 973.10 | 29,208 | 0.00% | 793 | 1.42 | 235.64 | 521.96 |
+| 2,000 | 30 s | 500 | 1,999.89 | 60,002 | 0.00% | 0 | 1.17 | 28.78 | 71.98 |
 
 ![Observed throughput, dropped starts and percentile latency at five rates](benchmarks/throughput.png)
 
-The original generator started with 20 virtual users and capped the pool at 80. It reached that cap at 2,000 requests/s. An intermediate run with 80 preallocated users also reached the cap at 100 requests/s and missed 159 starts there. The current configuration preallocates 256 to 500 VUs according to the stage. The 180-second stage went from 26 to 0 missed starts, and the 2,000 requests/s stage went from 2,981 to 3,953. The zero-drop rule still applies. These runs measure local enqueue performance.
+**Latency investigation.** In matched 30-second probes, a 20-connection JDBC pool cut p95 from 456.26 to 76.61 ms at 250 req/s and from 1,079.11 to 516.60 ms at 2,000 req/s. Peak sampled connection waiters fell from 54 to zero at 250 req/s. At 2,000 req/s, 180 requests still waited for a connection at one sample and k6 missed 8,346 starts. The benchmark now uses 20 connections. [Probe methodology and data](benchmarks/README.md#latency-spike-investigation)
+
+![Focused comparison of p95 latency and peak JDBC connection waiters](benchmarks/latency-investigation.png)
 
 ![Gateway and PostgreSQL CPU and memory during the workload](benchmarks/resources.png)
 
-In the highest-rate probe the gateway peaked at 1.69 sampled CPU cores and 354.7 MiB. PostgreSQL peaked at 1.31 cores and 512.2 MiB. Container memory includes file cache. Committed rows accumulated across the stages. See the [signed-delivery benchmark](benchmarks/README.md#signed-delivery-burst) for outbound HTTPS timings.
+In the highest-rate probe the gateway peaked at 1.39 sampled CPU cores and 353.4 MiB. PostgreSQL peaked at 1.19 cores and 467.3 MiB. Container memory includes file cache. Committed rows accumulated across the stages. See the [signed-delivery benchmark](benchmarks/README.md#signed-delivery-burst) for outbound HTTPS timings.
 
 [Reproduce the run](benchmarks/README.md#sustained-ingest-and-enqueue) · [Raw measurements](benchmarks/sustained.json)
 

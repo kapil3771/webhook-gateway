@@ -38,9 +38,40 @@ The [runner](sustain.py) writes `target/sustained.json` after each stage. The [p
 
 ### Recorded environment and limitations
 
-The original run and its repeat were measured December 19, 2026. The VU allocation experiments ran December 20, 2026, on the same Apple M1 with 8 GB RAM. Docker Desktop exposed 8 logical CPUs and 3,918 MiB to the Linux VM. Gateway revision `b7462d8` ran on Temurin 21.0.13.1 with PostgreSQL 17.12 and k6 2.4.0 (linux/arm64). The regular Compose lab and unrelated local services stayed up. The database, gateway and generator shared this machine. No public network or receiver participated.
+The original run and its repeat were measured December 19, 2026. The VU allocation and JDBC pool experiments ran December 20, 2026, on the same Apple M1 with 8 GB RAM. Docker Desktop exposed 8 logical CPUs and 3,918 MiB to the Linux VM. Gateway revision `b7462d8` ran on Temurin 21.0.13.1 with PostgreSQL 17.12 and k6 2.4.0 (linux/arm64). The regular Compose lab and unrelated local services stayed up. The database, gateway and generator shared this machine. No public network or receiver participated.
 
 [Results and charts](../README.md#sustained-load-and-performance-profile) · [Primary run](sustained.json) · [Intermediate allocation experiment](preallocated-80.json) · [Original allocation run](original-vu-run.json) · [Original 100 req/s repeat](confirmation.json)
+
+## Latency spike investigation
+
+Two fresh Compose projects ran the same warm-up and 30-second probes. The benchmark changed the HikariCP pool from 10 to 20 connections. k6 recorded time waiting for the first response byte and time blocked before sending. The runner sampled HikariCP and JVM metrics roughly every five seconds. Pool and pause maxima are the highest observed values within each stage. Short peaks can escape sampling.
+
+| Target req/s | JDBC pool | HTTP p95 | First-byte wait p95 | Peak pool waiters | Max sampled GC pause | Dropped starts |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 250 | 10 | 456.26 ms | 456.00 ms | 54 | 54 ms | 198 |
+| 250 | 20 | 76.61 ms | 75.21 ms | 0 | 26 ms | 0 |
+| 2,000 | 10 | 1,079.11 ms | 1,076.31 ms | 188 | 193 ms | 18,139 |
+| 2,000 | 20 | 516.60 ms | 515.48 ms | 180 | 38 ms | 8,346 |
+
+![HTTP latency and peak sampled JDBC connection waiters with both pool sizes](latency-investigation.png)
+
+At both rates, p95 time before sending stayed under 0.05 ms. The gateway accumulated connection waiters while clients waited for responses. At 2,000 req/s, the 10-connection run also recorded 31 pool timeouts. The 20-connection probe recorded zero timeouts, but connection acquisition still reached 1.71 s and k6 exhausted all 500 virtual users. This places a bottleneck at connection acquisition. The samples cannot attribute all the delay to one database operation.
+
+The isolated benchmark now uses 20 connections. The regular local lab retains its existing connection settings. Each comparison uses one trial per setting on a shared Docker VM, so compare the independent full rerun before generalizing the size of the improvement.
+
+```sh
+python3 benchmarks/sustain.py --profile 10
+python3 benchmarks/sustain.py --profile 20
+target/plots/bin/python benchmarks/plot_spikes.py target/profile-10.json target/profile-20.json
+```
+
+[10-connection probe](profile-10.json) · [20-connection probe](profile-20.json) · [Previous full run](pre-pool-sustained.json)
+
+### PostgreSQL wait samples
+
+During the full rerun at 2,000 req/s, a separate local observer queried `pg_stat_activity` about once a second. It counted active database sessions by wait type and event, excluding its own connection. The snapshots contain 61 session observations for `LWLock/WALWrite` and 15 for `IO/WalSync`. These waits relate to writing and syncing the write-ahead log. They show that durable commits contributed to database-side waiting. Snapshot counts cannot identify how much time any individual HTTP request spent there. [Raw snapshots](postgres-waits.psv) · [PostgreSQL wait event definitions](https://www.postgresql.org/docs/17/monitoring-stats.html)
+
+The full rerun passed the 100, 250, and 2,000 req/s stages. The 500 and 1,000 req/s stages still missed starts. Commit durability stayed enabled.
 
 ## Signed delivery burst
 
