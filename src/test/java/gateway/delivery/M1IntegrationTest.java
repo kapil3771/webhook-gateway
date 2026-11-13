@@ -671,6 +671,126 @@ class M1IntegrationTest {
         }
     }
 
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named = "deliveryBenchmark", matches = "true")
+    void measureConcurrentDrainAndLeaseRecovery() throws Exception {
+        var drains = new java.util.ArrayList<Map<String, Object>>();
+        for (int concurrency : List.of(1, 4)) {
+            clear();
+            try (var receiver = new TlsReceiver()) {
+                int jobs = 32;
+                var requests = new java.util.HashMap<String, Integer>();
+                for (int endpoint = 0; endpoint < 4; endpoint++) {
+                    String tenant = createTenant("Drain " + endpoint);
+                    String auth = "Bearer " + issueKey(tenant).get("key").asText();
+                    provisionEndpoint(tenant, tenantSigningRef(tenant));
+                    for (int order = 0; order < jobs / 4; order++) {
+                        mvc.perform(post("/v1/events").header(HttpHeaders.AUTHORIZATION, auth)
+                                .header("Idempotency-Key", "order-" + order)
+                                .contentType(MediaType.APPLICATION_JSON).content("{\"order\":" + order + "}"))
+                                .andExpect(status().isAccepted());
+                        receiver.server.enqueue(new MockResponse().setResponseCode(204)
+                                .setHeadersDelay(100, TimeUnit.MILLISECONDS));
+                    }
+                }
+                assertThat(jdbc.queryForObject("SELECT count(*) FROM deliveries", Integer.class)).isEqualTo(jobs);
+                long start = System.nanoTime();
+                var progress = new java.util.ArrayList<Map<String, Long>>();
+                try (var executor = java.util.concurrent.Executors.newFixedThreadPool(concurrency)) {
+                    var tasks = new java.util.ArrayList<java.util.concurrent.Future<?>>();
+                    for (int i = 0; i < concurrency; i++) {
+                        tasks.add(executor.submit(() -> {
+                            var sender = worker(receiver, 5000);
+                            while (receiver.server.getRequestCount() < jobs
+                                    && elapsedMs(start) < 60_000 && !Thread.currentThread().isInterrupted()) {
+                                sender.poll();
+                                TimeUnit.MILLISECONDS.sleep(500);
+                            }
+                            return null;
+                        }));
+                    }
+                    do {
+                        long succeeded = jdbc.queryForObject(
+                                "SELECT count(*) FROM deliveries WHERE state='succeeded'", Long.class);
+                        progress.add(Map.of("elapsed_ms", elapsedMs(start), "remaining", jobs - succeeded));
+                        if (succeeded == jobs) {
+                            break;
+                        }
+                        Thread.sleep(200);
+                    } while (elapsedMs(start) < 60_000);
+                    for (var task : tasks) {
+                        task.get(10, TimeUnit.SECONDS);
+                    }
+                }
+                long drainMs = progress.stream().filter(point -> point.get("remaining") == 0)
+                        .findFirst().orElseThrow().get("elapsed_ms");
+                for (int i = 0; i < jobs; i++) {
+                    var request = receiver.server.takeRequest(1, TimeUnit.SECONDS);
+                    assertThat(request).isNotNull();
+                    assertThat(verifies(request, request.getBody().readByteArray(), OTHER_KEY)).isTrue();
+                    requests.merge(request.getHeader("Webhook-Id"), 1, Integer::sum);
+                }
+                assertThat(receiver.server.getRequestCount()).isEqualTo(jobs);
+                assertThat(requests).hasSize(jobs);
+                var times = jdbc.queryForList("""
+                        SELECT round(extract(epoch FROM a.finished_at - d.created_at)*1000, 2) AS finish_ms,
+                               round(extract(epoch FROM a.finished_at - a.started_at)*1000, 2) AS attempt_ms
+                        FROM deliveries d JOIN delivery_attempts a ON a.delivery_id = d.id
+                        WHERE d.state = 'succeeded' AND a.outcome = 'succeeded'
+                        """);
+                assertThat(times).hasSize(jobs);
+                drains.add(Map.of("workers", concurrency, "drain_ms", drainMs, "progress", progress,
+                        "deliveries", times, "requests", jobs, "duplicates", jobs - requests.size()));
+            }
+        }
+
+        clear();
+        register();
+        ingest("{\"crash\":true}");
+        try (var receiver = new TlsReceiver()) {
+            receiver.server.enqueue(new MockResponse().setResponseCode(204));
+            receiver.server.enqueue(new MockResponse().setResponseCode(204));
+            jdbc.execute("ALTER TABLE deliveries ADD CONSTRAINT reject_success_for_benchmark CHECK (state <> 'succeeded')");
+            try {
+                assertThatThrownBy(() -> worker(receiver, 5000).poll())
+                        .isInstanceOf(DataIntegrityViolationException.class);
+            } finally {
+                jdbc.execute("ALTER TABLE deliveries DROP CONSTRAINT reject_success_for_benchmark");
+            }
+            var first = receiver.server.takeRequest(1, TimeUnit.SECONDS);
+            assertThat(first).isNotNull();
+            var failedAt = jdbc.queryForObject("SELECT clock_timestamp()", java.time.OffsetDateTime.class);
+            var replacement = worker(receiver, 5000);
+            long start = System.nanoTime();
+            while (receiver.server.getRequestCount() < 2 && elapsedMs(start) < 55_000) {
+                replacement.poll();
+                if (receiver.server.getRequestCount() < 2) {
+                    Thread.sleep(500);
+                }
+            }
+            var second = receiver.server.takeRequest(1, TimeUnit.SECONDS);
+            assertThat(second).isNotNull();
+            assertThat(second.getHeader("Webhook-Id")).isEqualTo(first.getHeader("Webhook-Id"));
+            byte[] firstBody = first.getBody().readByteArray();
+            assertThat(second.getBody().readByteArray()).containsExactly(firstBody);
+            assertThat(verifies(first, firstBody, KEY)).isTrue();
+            assertThat(verifies(second, firstBody, KEY)).isTrue();
+            var attempts = jdbc.queryForList("""
+                    SELECT outcome, round(extract(epoch FROM finished_at - ?)*1000, 2) AS since_failure_ms,
+                           round(extract(epoch FROM finished_at - started_at)*1000, 2) AS duration_ms
+                    FROM delivery_attempts ORDER BY attempt_no
+                    """, failedAt);
+            assertThat(attempts).extracting(row -> row.get("outcome")).containsExactly("unknown", "succeeded");
+            assertThat(receiver.server.getRequestCount()).isEqualTo(2);
+            json.writerWithDefaultPrettyPrinter().writeValue(new java.io.File("target/concurrency-recovery.json"),
+                    Map.of("drains", drains, "recovery", attempts, "recovery_requests", 2, "recovery_duplicates", 1));
+        }
+    }
+
+    private static long elapsedMs(long start) {
+        return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+    }
+
     private String acceptedReplay(String delivery, String authorization) throws Exception {
         var result = mvc.perform(post("/v1/deliveries/{id}/replay", delivery)
                         .header(HttpHeaders.AUTHORIZATION, authorization)

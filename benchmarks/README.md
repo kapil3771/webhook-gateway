@@ -73,6 +73,23 @@ During the full rerun at 2,000 req/s, a separate local observer queried `pg_stat
 
 The full rerun passed the 100, 250, and 2,000 req/s stages. The 500 and 1,000 req/s stages still missed starts. Commit durability stayed enabled.
 
+## Concurrent delivery and worker recovery
+
+Run the opt-in benchmark with Java 21, Maven and Docker, then render the chart from the resulting JSON.
+
+```sh
+mvn -DdeliveryBenchmark=true '-Dtest=M1IntegrationTest#measureConcurrentDrainAndLeaseRecovery' test
+target/plots/bin/python benchmarks/plot_delivery.py target/concurrency-recovery.json
+```
+
+Each drain starts with 32 queued jobs across four endpoint rows and one local HTTPS receiver. The receiver delays response headers by 100 ms. One run uses one worker and the other uses four independently polling worker instances. They share one JVM, JDBC pool and PostgreSQL database. The harness waits 500 ms between polls per worker. Existing per-endpoint pacing applies. It samples unfinished jobs every 200 ms, so drain time includes up to roughly one sample interval after the last commit. Completion latency is enqueue to successful attempt finish as recorded by PostgreSQL. Attempt latency is claim to recorded finish. Percentiles use nearest rank. Each run checks all 32 HMACs and requires 32 unique webhook IDs across exactly 32 requests.
+
+For recovery, PostgreSQL rejects the first success update after the receiver accepts the webhook. The failed worker stops polling and a replacement worker starts. This simulates an abandoned claim at the result-commit boundary in one process. It preserves the actual 30-second lease and jittered retry delay. The recovery clock starts immediately after the failed result transaction rolls back. The replacement marks the original attempt unknown, then sends the same body and webhook ID again with a valid signature. The receiver sees one duplicate request. A receiver can use the webhook ID for deduplication, but this fixture does not apply a business side effect.
+
+The endpoint is a controlled loopback TLS test fixture. The results describe this local batch and injected failure. They do not measure production network latency or process restart time.
+
+[Recorded data](concurrency-recovery.json) · [Chart](concurrency-recovery.png)
+
 ## Signed delivery burst
 
 On December 19, 2026, one local run on the same M1 used Java 21, PostgreSQL 17 in Testcontainers and a loopback TLS receiver. The [opt-in integration benchmark](../src/test/java/gateway/delivery/M1IntegrationTest.java) uses MockMvc for authenticated ingestion. It submits 20 distinct orders twice each before starting one worker. The receiver returns 503 once and 204 thereafter. The harness calls the real worker poll method with a 500 ms delay between calls. It never advances the database clock or skips the endpoint cooldown.

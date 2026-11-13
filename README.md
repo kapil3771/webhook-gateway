@@ -26,6 +26,21 @@ This console run creates an isolated PostgreSQL container and a temporary TLS re
 
 **Measured delivery run** · 40 submissions → 20 unique orders → 21 verified HTTPS attempts → 20 successful deliveries. A single paced endpoint took 20.23 seconds at p95 from enqueue to completion. See [how queueing affects latency](benchmarks/README.md#signed-delivery-burst).
 
+## Concurrent delivery and worker recovery
+
+Four workers drained the same 32-job batch **2.09× as fast** as one worker on the local TLS fixture. All 64 requests across the two runs had valid HMACs. Each batch had 32 unique webhook IDs and zero duplicate sends.
+
+| Workers | Jobs | Drain time | Enqueue-to-success p95 | Attempt p95 | Duplicate sends |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 32 | 20.13 s | 19.67 s | 155.49 ms | 0 |
+| 4 | 32 | 9.62 s | 9.82 s | 384.58 ms | 0 |
+
+![Queue drain, delivery latency, and abandoned lease recovery](benchmarks/concurrency-recovery.png)
+
+The failure fixture accepted the first webhook and rolled back the gateway's result update. The replacement worker marked the abandoned attempt unknown after **30.33 s** and committed the retry after **36.06 s**. The receiver saw two valid requests with one webhook ID and identical payloads, so there was **one duplicate send**. Durations use the real lease and retry timing. The test simulates worker failure at the commit boundary inside one JVM.
+
+[Methodology and reproduction](benchmarks/README.md#concurrent-delivery-and-worker-recovery) · [Raw measurements](benchmarks/concurrency-recovery.json)
+
 ## Sustained load and performance profile
 
 **128,420 requests accepted · 128,420 events stored · 128,420 jobs queued.** This local k6 run exercised authenticated ingestion with one endpoint per tenant and the worker paused. k6 issued 128,454 HTTP requests. Accepted responses returned HTTP 202 with an event ID. k6 skipped 1,496 scheduled starts across the five measured stages. Totals exclude warm-up.
