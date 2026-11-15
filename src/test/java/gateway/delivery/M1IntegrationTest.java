@@ -787,6 +787,133 @@ class M1IntegrationTest {
         }
     }
 
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named = "deliveryBenchmark", matches = "true")
+    void measureWorkerProcessKill(@org.junit.jupiter.api.io.TempDir java.nio.file.Path work) throws Exception {
+        int jobs = 8;
+        register();
+        for (int i = 0; i < jobs; i++) {
+            ingest("{\"order\":" + i + "}");
+        }
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM deliveries", Integer.class)).isEqualTo(jobs);
+        try (var receiver = new TlsReceiver();
+                var lock = java.sql.DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(),
+                        postgres.getPassword());
+                var statement = lock.createStatement()) {
+            for (int i = 0; i <= jobs; i++) {
+                receiver.server.enqueue(new MockResponse().setResponseCode(204));
+            }
+            var certificate = work.resolve("receiver.pem");
+            java.nio.file.Files.writeString(certificate, receiver.certificate.certificatePem());
+            statement.execute("SELECT pg_advisory_lock(17492)");
+            jdbc.execute("""
+                    CREATE FUNCTION benchmark_pause_result() RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN
+                        IF NEW.outcome = 'succeeded' THEN PERFORM pg_advisory_xact_lock(17492); END IF;
+                        RETURN NEW;
+                    END $$;
+                    CREATE TRIGGER benchmark_pause_result BEFORE UPDATE ON delivery_attempts
+                    FOR EACH ROW EXECUTE FUNCTION benchmark_pause_result()
+                    """);
+            Process original = null;
+            Process replacement = null;
+            try {
+                original = startBenchmarkWorker(work, certificate, receiver.server.getPort(), "original");
+                var first = receiver.server.takeRequest(25, TimeUnit.SECONDS);
+                assertThat(first).as("original reached TLS receiver").isNotNull();
+                Process running = original;
+                awaitBenchmark(() -> running.isAlive() && Boolean.TRUE.equals(jdbc.queryForObject("""
+                        SELECT EXISTS (SELECT FROM pg_stat_activity
+                        WHERE application_name = 'benchmark-original' AND wait_event = 'advisory')
+                        """, Boolean.class)), 5);
+                assertThat(jdbc.queryForObject("SELECT outcome IS NULL FROM delivery_attempts", Boolean.class))
+                        .isTrue();
+                var killedAt = jdbc.queryForObject("SELECT clock_timestamp()", java.time.OffsetDateTime.class);
+                original.destroyForcibly();
+                assertThat(original.waitFor(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(original.exitValue()).isNotZero();
+                statement.execute("SELECT pg_advisory_unlock(17492)");
+                // The dead JDBC client cannot issue COMMIT. Wait for PostgreSQL to roll back its transaction.
+                awaitBenchmark(() -> Boolean.TRUE.equals(jdbc.queryForObject("""
+                        SELECT NOT EXISTS (SELECT FROM pg_stat_activity
+                        WHERE application_name = 'benchmark-original' AND xact_start IS NOT NULL)
+                        """, Boolean.class)), 5);
+                jdbc.execute("DROP TRIGGER benchmark_pause_result ON delivery_attempts");
+                assertThat(jdbc.queryForObject("SELECT outcome IS NULL FROM delivery_attempts", Boolean.class))
+                        .isTrue();
+                replacement = startBenchmarkWorker(work, certificate, receiver.server.getPort(), "replacement");
+                awaitBenchmark(() -> jdbc.queryForObject(
+                        "SELECT count(*) FROM deliveries WHERE state = 'succeeded'", Integer.class) == jobs, 60);
+                var counts = new java.util.HashMap<String, Integer>();
+                byte[] firstBody = first.getBody().readByteArray();
+                assertThat(verifies(first, firstBody, KEY)).isTrue();
+                String crashedId = first.getHeader("Webhook-Id");
+                counts.put(crashedId, 1);
+                for (int i = 0; i < jobs; i++) {
+                    var request = receiver.server.takeRequest(1, TimeUnit.SECONDS);
+                    assertThat(request).isNotNull();
+                    byte[] body = request.getBody().readByteArray();
+                    assertThat(verifies(request, body, KEY)).isTrue();
+                    if (crashedId.equals(request.getHeader("Webhook-Id"))) {
+                        assertThat(body).containsExactly(firstBody);
+                    }
+                    counts.merge(request.getHeader("Webhook-Id"), 1, Integer::sum);
+                }
+                assertThat(counts).hasSize(jobs).containsEntry(crashedId, 2);
+                assertThat(receiver.server.getRequestCount()).isEqualTo(jobs + 1);
+                var attempts = jdbc.queryForList("""
+                        SELECT outcome, round(extract(epoch FROM finished_at - ?)*1000, 2) AS since_kill_ms
+                        FROM delivery_attempts WHERE delivery_id = ? ORDER BY attempt_no
+                        """, killedAt, UUID.fromString(crashedId));
+                assertThat(attempts).extracting(row -> row.get("outcome")).containsExactly("unknown", "succeeded");
+                var drain = jdbc.queryForObject("""
+                        SELECT round(extract(epoch FROM max(finished_at) - ?)*1000, 2)
+                        FROM delivery_attempts
+                        """, java.math.BigDecimal.class, killedAt);
+                int completed = jdbc.queryForObject(
+                        "SELECT count(*) FROM deliveries WHERE state = 'succeeded'", Integer.class);
+                json.writerWithDefaultPrettyPrinter().writeValue(new java.io.File("target/process-kill.json"),
+                        Map.of("queued", jobs, "completed", completed, "lost", jobs - completed,
+                                "requests", receiver.server.getRequestCount(), "duplicates", jobs + 1 - counts.size(),
+                                "original_exit", original.exitValue(), "drain_ms", drain, "attempts", attempts));
+            } finally {
+                for (Process process : new Process[]{original, replacement}) {
+                    if (process != null && process.isAlive()) {
+                        process.destroyForcibly();
+                        process.waitFor(5, TimeUnit.SECONDS);
+                    }
+                }
+                statement.execute("SELECT pg_advisory_unlock_all()");
+                jdbc.execute("DROP TRIGGER IF EXISTS benchmark_pause_result ON delivery_attempts");
+                jdbc.execute("DROP FUNCTION benchmark_pause_result()");
+            }
+        }
+    }
+
+    private static void awaitBenchmark(java.util.function.BooleanSupplier ready, int seconds)
+            throws InterruptedException {
+        long start = System.nanoTime();
+        while (!ready.getAsBoolean()) {
+            assertThat(elapsedMs(start)).as("condition did not become true").isLessThan(seconds * 1000L);
+            Thread.sleep(50);
+        }
+    }
+
+    private Process startBenchmarkWorker(java.nio.file.Path work, java.nio.file.Path certificate,
+            int port, String role) throws java.io.IOException {
+        var process = new ProcessBuilder(java.nio.file.Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-cp", System.getProperty("surefire.test.class.path"), ProcessBenchmarkWorker.class.getName(),
+                certificate.toString(), Integer.toString(port));
+        String url = postgres.getJdbcUrl();
+        process.environment().put("GATEWAY_DB_URL",
+                url + (url.contains("?") ? "&" : "?") + "ApplicationName=benchmark-" + role);
+        process.environment().put("GATEWAY_DB_USER", postgres.getUsername());
+        process.environment().put("GATEWAY_DB_PASSWORD", postgres.getPassword());
+        process.environment().put("GATEWAY_OPERATOR_PASSWORD", UUID.randomUUID().toString());
+        process.redirectErrorStream(true).redirectOutput(work.resolve(role + ".log").toFile());
+        return process.start();
+    }
+
     private static long elapsedMs(long start) {
         return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
     }
@@ -876,8 +1003,10 @@ class M1IntegrationTest {
         final MockWebServer server = new MockWebServer();
         final OkHttpClient client;
 
+        final HeldCertificate certificate;
+
         TlsReceiver() throws Exception {
-            var certificate = new HeldCertificate.Builder().addSubjectAlternativeName("receiver.example")
+            certificate = new HeldCertificate.Builder().addSubjectAlternativeName("receiver.example")
                     .addSubjectAlternativeName("customer.example").build();
             var serverTls = new HandshakeCertificates.Builder().heldCertificate(certificate).build();
             var clientTls = new HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate()).build();

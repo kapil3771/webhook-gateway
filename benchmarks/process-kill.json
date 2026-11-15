@@ -1,0 +1,16 @@
+{
+  "queued" : 8,
+  "lost" : 0,
+  "requests" : 9,
+  "attempts" : [ {
+    "outcome" : "unknown",
+    "since_kill_ms" : 30021.16
+  }, {
+    "outcome" : "succeeded",
+    "since_kill_ms" : 38586.71
+  } ],
+  "duplicates" : 1,
+  "completed" : 8,
+  "original_exit" : 137,
+  "drain_ms" : 38586.71
+}

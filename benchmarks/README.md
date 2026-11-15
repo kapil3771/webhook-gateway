@@ -90,6 +90,21 @@ The endpoint is a controlled loopback TLS test fixture. The results describe thi
 
 [Recorded data](concurrency-recovery.json) · [Chart](concurrency-recovery.png)
 
+### Actual worker process kill
+
+Run the separate process benchmark with Java 21, Maven and Docker on macOS or Linux.
+
+```sh
+mvn -DdeliveryBenchmark=true '-Dtest=M1IntegrationTest#measureWorkerProcessKill' test
+target/plots/bin/python benchmarks/plot_process_kill.py target/process-kill.json
+```
+
+The fixture queues eight jobs in disposable PostgreSQL and uses a controlled local TLS receiver. A test-only database trigger pauses the first worker while it is saving a successful result. The harness waits for PostgreSQL to confirm the advisory-lock wait, then forcibly kills the JVM and checks that the result transaction rolled back. A fresh JVM resumes polling the same database. The harness leaves the 30-second lease and retry schedule intact.
+
+Timing starts immediately before issuing the kill and uses the database clock. It includes replacement JVM startup and the wait for lease expiry. Recovery is the timestamp when the original attempt is marked unknown. Retry completion is the commit of the replacement attempt. Lost jobs are queued jobs without a successful final state when the run completes. Duplicate sends are observed HTTPS requests beyond the number of distinct webhook IDs. The fixture verifies all signatures and checks that the repeated ID carries identical bytes. It does not simulate a receiver-side business transaction.
+
+[Raw process-kill results](process-kill.json) · [Chart](process-kill.png)
+
 ## Signed delivery burst
 
 On December 19, 2026, one local run on the same M1 used Java 21, PostgreSQL 17 in Testcontainers and a loopback TLS receiver. The [opt-in integration benchmark](../src/test/java/gateway/delivery/M1IntegrationTest.java) uses MockMvc for authenticated ingestion. It submits 20 distinct orders twice each before starting one worker. The receiver returns 503 once and 204 thereafter. The harness calls the real worker poll method with a 500 ms delay between calls. It never advances the database clock or skips the endpoint cooldown.

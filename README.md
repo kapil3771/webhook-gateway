@@ -41,6 +41,23 @@ The failure fixture accepted the first webhook and rolled back the gateway's res
 
 [Methodology and reproduction](benchmarks/README.md#concurrent-delivery-and-worker-recovery) · [Raw measurements](benchmarks/concurrency-recovery.json)
 
+### Recovery after killing a real worker JVM
+
+The original worker was forcibly killed after the receiver accepted a signed HTTPS request and before PostgreSQL committed the result. The process exited with code **137**. A new JVM started against the same queue and finished **all 8 jobs with zero lost jobs**.
+
+| Measurement | Result |
+| --- | ---: |
+| Kill issued to abandoned attempt marked unknown | 30.02 s |
+| Kill issued to successful retry and queue drain | 38.59 s |
+| HTTPS requests received | 9 |
+| Duplicate sends | 1 |
+
+The duplicate carried the original webhook ID and identical payload bytes. Both attempts passed signature verification. Timing includes replacement startup and the actual lease and retry delays.
+
+![Elapsed recovery time and delivery counts after killing the worker JVM](benchmarks/process-kill.png)
+
+[Reproduce the process-kill benchmark](benchmarks/README.md#actual-worker-process-kill) · [Raw measurements](benchmarks/process-kill.json)
+
 ## Sustained load and performance profile
 
 **128,420 requests accepted · 128,420 events stored · 128,420 jobs queued.** This local k6 run exercised authenticated ingestion with one endpoint per tenant and the worker paused. k6 issued 128,454 HTTP requests. Accepted responses returned HTTP 202 with an event ID. k6 skipped 1,496 scheduled starts across the five measured stages. Totals exclude warm-up.
