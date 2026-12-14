@@ -140,6 +140,28 @@ Prometheus collects metrics every 10 seconds. Scrape health reports reachability
 
 The other panels track POST requests per second by status, JVM heap and active database connections. A quiet API may show no traffic data until the first request. The screenshot is a local functional check, separate from the [performance measurements](benchmarks/README.md).
 
+## PostgreSQL backup and restore
+
+With the local lab running, create a custom-format PostgreSQL archive and restore it into a fresh database on the lab's PostgreSQL server.
+
+```sh
+mkdir -p target/backups
+python3 ops/database.py backup target/backups/gateway.dump
+python3 ops/database.py restore target/backups/gateway.dump restore_verify
+./lab exec -T postgres psql -U gateway -d restore_verify -c \
+  'SELECT state, count(*) FROM deliveries GROUP BY state ORDER BY state;'
+```
+
+The backup uses a consistent PostgreSQL snapshot. It publishes a private archive only after `pg_dump` succeeds and refuses to replace an existing file. Restore requires a new `restore_<suffix>` database name. It creates the database from `template0`, restores in one transaction, and drops the newly created database if restore fails. The running gateway stays pointed at its original database.
+
+Use trusted archives. They contain raw event data and other database records. Keep them private and store copies outside the Docker volume and host if you need host-loss protection. The dump covers the gateway database, including Flyway history, but external signing keys, environment configuration, and cluster-wide roles need their own recovery plan. Before activating a restored queue, stop the old worker and verify destinations and secrets. Jobs restored from an older snapshot may be sent again.
+
+### Measured restore drill
+
+On the Apple M1 local lab with PostgreSQL 17.12, creating a 1.12 MiB archive took **447.76 ms**. Creating a fresh database and restoring into it took **651.05 ms**, including Python and Compose command overhead. This is restore-command time on an already running PostgreSQL server. It excludes provisioning, gateway cutover, and application startup.
+
+All **10,000 events**, **10,000 delivery jobs** and the saved delivery attempt matched the source row for row. The drill also checked Flyway history, preserved 9,999 pending jobs and one succeeded job, rejected archive and database overwrites, and removed the destination after a truncated archive failed. Run `python3 ops/test_database.py` to reproduce it in a disposable Compose project. [Raw timing and verification results](benchmarks/backup-restore.json)
+
 ## Run locally
 
 Use this alternative when running Java directly from your IDE or shell.

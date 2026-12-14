@@ -1,0 +1,16 @@
+{
+  "backup_ms": 447.76,
+  "restore_ms": 651.05,
+  "archive_bytes": 1176159,
+  "events": 10000,
+  "deliveries": 10000,
+  "pending": 9999,
+  "attempts": 1,
+  "verified_tables": [
+    "events",
+    "deliveries",
+    "delivery_attempts",
+    "flyway_schema_history"
+  ],
+  "postgres": "17.12 (Debian 17.12-1.pgdg13+1)"
+}
