@@ -1,0 +1,32 @@
+services:
+  gateway:
+    ports: !reset []
+    environment:
+      GATEWAY_DB_URL: jdbc:postgresql://postgres:5432/restore_drill
+      JAVA_TOOL_OPTIONS: "-Djavax.net.ssl.trustStore=/recovery/receiver.p12 -Djavax.net.ssl.trustStoreType=PKCS12 -Djavax.net.ssl.trustStorePassword=changeit"
+    volumes:
+      - ${RECOVERY_FIXTURE_DIR:?}/receiver.p12:/recovery/receiver.p12:ro
+  receiver:
+    image: python:3.12-alpine
+    command: ["python3", "/fixture/recovery_receiver.py"]
+    environment:
+      GATEWAY_SIGNING_KEY: ${GATEWAY_SIGNING_KEY:?}
+    volumes:
+      - ./ops/recovery_receiver.py:/fixture/recovery_receiver.py:ro
+      - ${RECOVERY_FIXTURE_DIR:?}/receiver.crt:/tls/receiver.crt:ro
+      - ${RECOVERY_FIXTURE_DIR:?}/receiver.key:/tls/receiver.key:ro
+    networks:
+      default:
+        aliases: [recovery.invalid]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; socket.create_connection(('127.0.0.1', 443), 1).close()"]
+      interval: 1s
+      timeout: 2s
+      retries: 15
+
+networks:
+  default:
+    internal: true
+    ipam:
+      config:
+        - subnet: 45.250.240.0/28

@@ -1,0 +1,16 @@
+{
+  "postgres_and_receiver_ready_ms": 3827.28,
+  "archive_restored_ms": 4222.67,
+  "snapshot_verified_ms": 4732.58,
+  "gateway_healthy_ms": 11055.39,
+  "queue_drained_ms": 16180.68,
+  "recovery_verified_ms": 16519.21,
+  "events": 9,
+  "succeeded": 9,
+  "delivered_pending": 8,
+  "previously_succeeded": 1,
+  "lost": 0,
+  "duplicates": 0,
+  "verified_signatures": 8,
+  "archive_bytes": 20808
+}

@@ -162,6 +162,26 @@ On the Apple M1 local lab with PostgreSQL 17.12, creating a 1.12 MiB archive too
 
 All **10,000 events**, **10,000 delivery jobs** and the saved delivery attempt matched the source row for row. The drill also checked Flyway history, preserved 9,999 pending jobs and one succeeded job, rejected archive and database overwrites, and removed the destination after a truncated archive failed. Run `python3 ops/test_database.py` to reproduce it in a disposable Compose project. [Raw timing and verification results](benchmarks/backup-restore.json)
 
+### Fresh-stack disaster recovery drill
+
+```sh
+python3 ops/test_disaster_recovery.py
+```
+
+The drill starts a disposable source project, seeds nine events and jobs, saves a logical backup, and removes the source containers and volume. A second Compose project creates a fresh PostgreSQL volume, restores the archive, verifies the restored rows, and starts the gateway with its worker enabled. Both projects are removed at the end. Use Docker Compose with support for `!override` and `!reset`, Python 3, and OpenSSL with `-addext`.
+
+The restored worker uses a disposable signing key retained outside the archive. It sends HTTPS to a receiver reachable only on the drill's internal Docker network. The isolated network uses otherwise globally routable address space to exercise the gateway's existing destination checks. No service ports are published in the recovered project, and the gateway trusts the fixture certificate only for this drill. The verifier compares every pending delivery ID and payload digest, checks each HMAC, and confirms the already-successful job stays completed without another send.
+
+| Checkpoint from fresh-stack startup | Local elapsed time |
+| --- | ---: |
+| PostgreSQL and receiver healthy | 3.83 s |
+| Archive restored into the fresh database | 4.22 s |
+| Gateway and worker healthy | 11.06 s |
+| Restored queue drained | 16.18 s |
+| Recovery verified | **16.52 s** |
+
+All nine jobs ended in `succeeded`. The receiver got exactly eight expected pending jobs with matching payloads and valid signatures. No pending job was lost or sent twice. The clock starts immediately before creating the fresh Compose resources and ends after verification. Images, backup archive, external signing key and the fixture certificate were ready at the start. Timings exclude image builds and downloads, infrastructure provisioning and public traffic cutover. This drill measures the application and database recovery path. [Raw checkpoint data](benchmarks/disaster-recovery.json)
+
 ## Run locally
 
 Use this alternative when running Java directly from your IDE or shell.
