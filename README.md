@@ -1,86 +1,20 @@
 # Webhook gateway
 
-The gateway stores incoming JSON in PostgreSQL, queues a delivery per enabled endpoint, and sends signed HTTPS requests from a background worker.
+A multi-tenant webhook gateway built with Java 21, Spring Boot, and PostgreSQL. It durably accepts JSON, queues one delivery per enabled endpoint, and sends HMAC-signed HTTPS requests.
 
 [![Gateway verification](https://github.com/kapil3771/webhook-gateway/actions/workflows/verify.yml/badge.svg)](https://github.com/kapil3771/webhook-gateway/actions/workflows/verify.yml)
 
 A tenant can register an HTTPS receiver, send an event, inspect each delivery attempt, and replay a completed delivery. The gateway handles duplicate ingest requests, retry backoff, dead letters, and abandoned worker claims. A Python CLI forwards live tenant events to a local development server.
 
-[Start the monitored stack with `./lab`](#one-command-local-lab) · [Watch the demo](docs/demo.mp4)
+[Quickstart](#one-command-local-lab) · [Architecture](#architecture) · [Benchmarks](benchmarks/README.md) · [Recovery](#postgresql-backup-and-restore)
 
-## See it run locally
+## Demo
 
-[![Dashboard showing the failed attempt and successful retry](docs/demo.png)](docs/demo.mp4)
+[![Captioned walkthrough of the dashboard, monitoring, benchmarks, and disaster recovery](docs/demo.gif)](docs/demo.mp4)
 
-**[Watch or download the 30-second demo](docs/demo.mp4)** · [Benchmark results and raw data](benchmarks/README.md)
+[Open the full-resolution MP4](docs/demo.mp4) · [Run the local lab](#one-command-local-lab) · [Verified results](#concurrent-delivery-and-worker-recovery)
 
-The recording uses the real dashboard, a local Spring Boot test server, PostgreSQL and a controlled HTTPS receiver. Two identical requests create one delivery. A 503 triggers a retry, a 204 completes it, and manual replay creates a new delivery. The final screen summarizes separate benchmark runs.
-
-To exercise signed delivery without provisioning a domain or cloud account, install Java 21 and Maven, start Docker, and run from the repository root:
-
-```sh
-mvn -DdeliveryBenchmark=true '-Dtest=M1IntegrationTest#measureSignedDeliveryBurst' test
-```
-
-This console run creates an isolated PostgreSQL container and a temporary TLS receiver, checks the results and writes `target/delivery.json`. Initial dependency and container downloads require internet access. The test fixture routes only its own test client to loopback. Normal delivery still requires a permitted public HTTPS destination.
-
-**Measured delivery run** · 40 submissions → 20 unique orders → 21 verified HTTPS attempts → 20 successful deliveries. A single paced endpoint took 20.23 seconds at p95 from enqueue to completion. See [how queueing affects latency](benchmarks/README.md#signed-delivery-burst).
-
-## Concurrent delivery and worker recovery
-
-Four workers drained the same 32-job batch **2.09× as fast** as one worker on the local TLS fixture. All 64 requests across the two runs had valid HMACs. Each batch had 32 unique webhook IDs and zero duplicate sends.
-
-| Workers | Jobs | Drain time | Enqueue-to-success p95 | Attempt p95 | Duplicate sends |
-| ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 32 | 20.13 s | 19.67 s | 155.49 ms | 0 |
-| 4 | 32 | 9.62 s | 9.82 s | 384.58 ms | 0 |
-
-![Queue drain, delivery latency, and abandoned lease recovery](benchmarks/concurrency-recovery.png)
-
-The failure fixture accepted the first webhook and rolled back the gateway's result update. The replacement worker marked the abandoned attempt unknown after **30.33 s** and committed the retry after **36.06 s**. The receiver saw two valid requests with one webhook ID and identical payloads, so there was **one duplicate send**. Durations use the real lease and retry timing. The test simulates worker failure at the commit boundary inside one JVM.
-
-[Methodology and reproduction](benchmarks/README.md#concurrent-delivery-and-worker-recovery) · [Raw measurements](benchmarks/concurrency-recovery.json)
-
-### Recovery after killing a real worker JVM
-
-The original worker was forcibly killed after the receiver accepted a signed HTTPS request and before PostgreSQL committed the result. The process exited with code **137**. A new JVM started against the same queue and finished **all 8 jobs with zero lost jobs**.
-
-| Measurement | Result |
-| --- | ---: |
-| Kill issued to abandoned attempt marked unknown | 30.02 s |
-| Kill issued to successful retry and queue drain | 38.59 s |
-| HTTPS requests received | 9 |
-| Duplicate sends | 1 |
-
-The duplicate carried the original webhook ID and identical payload bytes. Both attempts passed signature verification. Timing includes replacement startup and the actual lease and retry delays.
-
-![Elapsed recovery time and delivery counts after killing the worker JVM](benchmarks/process-kill.png)
-
-[Reproduce the process-kill benchmark](benchmarks/README.md#actual-worker-process-kill) · [Raw measurements](benchmarks/process-kill.json)
-
-## Sustained load and performance profile
-
-**128,420 requests accepted · 128,420 events stored · 128,420 jobs queued.** This local k6 run exercised authenticated ingestion with one endpoint per tenant and the worker paused. k6 issued 128,454 HTTP requests. Accepted responses returned HTTP 202 with an event ID. k6 skipped 1,496 scheduled starts across the five measured stages. Totals exclude warm-up.
-
-| Target req/s | Duration | VUs | Observed req/s | Accepted | HTTP failure rate | Dropped starts | p50 ms | p95 ms | p99 ms |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 100 | 180 s | 256 | 100.01 | 18,001 | 0.00% | 0 | 2.19 | 5.19 | 17.02 |
-| 250 | 30 s | 256 | 250.01 | 7,501 | 0.00% | 0 | 1.26 | 3.17 | 5.16 |
-| 500 | 30 s | 256 | 436.46 | 13,708 | 0.25% | 703 | 1.51 | 538.65 | 2174.95 |
-| 1,000 | 30 s | 256 | 973.10 | 29,208 | 0.00% | 793 | 1.42 | 235.64 | 521.96 |
-| 2,000 | 30 s | 500 | 1,999.89 | 60,002 | 0.00% | 0 | 1.17 | 28.78 | 71.98 |
-
-![Observed throughput, dropped starts and percentile latency at five rates](benchmarks/throughput.png)
-
-**Latency investigation.** In matched 30-second probes, a 20-connection JDBC pool cut p95 from 456.26 to 76.61 ms at 250 req/s and from 1,079.11 to 516.60 ms at 2,000 req/s. Peak sampled connection waiters fell from 54 to zero at 250 req/s. At 2,000 req/s, 180 requests still waited for a connection at one sample and k6 missed 8,346 starts. The benchmark now uses 20 connections. [Probe methodology and data](benchmarks/README.md#latency-spike-investigation)
-
-![Focused comparison of p95 latency and peak JDBC connection waiters](benchmarks/latency-investigation.png)
-
-![Gateway and PostgreSQL CPU and memory during the workload](benchmarks/resources.png)
-
-In the highest-rate probe the gateway peaked at 1.39 sampled CPU cores and 353.4 MiB. PostgreSQL peaked at 1.19 cores and 467.3 MiB. Container memory includes file cache. Committed rows accumulated across the stages. See the [signed-delivery benchmark](benchmarks/README.md#signed-delivery-burst) for outbound HTTPS timings.
-
-[Reproduce the run](benchmarks/README.md#sustained-ingest-and-enqueue) · [Raw measurements](benchmarks/sustained.json)
+The walkthrough uses recorded dashboard footage, a live CLI forwarding check, and charts and timings from the measured runs. See the [chapter list](#demo-walkthrough) for individual scenarios.
 
 ## Architecture
 
@@ -139,6 +73,62 @@ For examples below, replace port 8080 with 18080. The lab supplies a default sig
 Prometheus collects metrics every 10 seconds. Scrape health reports reachability. A drop to zero means collection failed. The delivery panel counts pending, in-flight, retrying and dead jobs. Oldest overdue time starts at the scheduled due time, so a retry waiting for backoff does not count. A slow endpoint can still delay a due job. Queue counts use separate PostgreSQL queries at scrape time and can miss short-lived states.
 
 The other panels track POST requests per second by status, JVM heap and active database connections. A quiet API may show no traffic data until the first request. The screenshot is a local functional check, separate from the [performance measurements](benchmarks/README.md).
+
+## Concurrent delivery and worker recovery
+
+Four workers drained the same 32-job batch **2.09× as fast** as one worker on the local TLS fixture. All 64 requests across the two runs had valid HMACs. Each batch had 32 unique webhook IDs and zero duplicate sends.
+
+| Workers | Jobs | Drain time | Enqueue-to-success p95 | Attempt p95 | Duplicate sends |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 32 | 20.13 s | 19.67 s | 155.49 ms | 0 |
+| 4 | 32 | 9.62 s | 9.82 s | 384.58 ms | 0 |
+
+![Queue drain, delivery latency, and abandoned lease recovery](benchmarks/concurrency-recovery.png)
+
+The failure fixture accepted the first webhook and rolled back the gateway's result update. The replacement worker marked the abandoned attempt unknown after **30.33 s** and committed the retry after **36.06 s**. The receiver saw two valid requests with one webhook ID and identical payloads, so there was **one duplicate send**. Durations use the real lease and retry timing. The test simulates worker failure at the commit boundary inside one JVM.
+
+[Methodology and reproduction](benchmarks/README.md#concurrent-delivery-and-worker-recovery) · [Raw measurements](benchmarks/concurrency-recovery.json)
+
+### Recovery after killing a real worker JVM
+
+The original worker was forcibly killed after the receiver accepted a signed HTTPS request and before PostgreSQL committed the result. The process exited with code **137**. A new JVM started against the same queue and finished **all 8 jobs with zero lost jobs**.
+
+| Measurement | Result |
+| --- | ---: |
+| Kill issued to abandoned attempt marked unknown | 30.02 s |
+| Kill issued to successful retry and queue drain | 38.59 s |
+| HTTPS requests received | 9 |
+| Duplicate sends | 1 |
+
+The duplicate carried the original webhook ID and identical payload bytes. Both attempts passed signature verification. Timing includes replacement startup and the actual lease and retry delays.
+
+![Elapsed recovery time and delivery counts after killing the worker JVM](benchmarks/process-kill.png)
+
+[Reproduce the process-kill benchmark](benchmarks/README.md#actual-worker-process-kill) · [Raw measurements](benchmarks/process-kill.json)
+
+## Sustained load and performance profile
+
+**128,420 requests accepted · 128,420 events stored · 128,420 jobs queued.** This local k6 run exercised authenticated ingestion with one endpoint per tenant and the worker paused. k6 issued 128,454 HTTP requests. Accepted responses returned HTTP 202 with an event ID. k6 skipped 1,496 scheduled starts across the five measured stages. Totals exclude warm-up.
+
+| Target req/s | Duration | VUs | Observed req/s | Accepted | HTTP failure rate | Dropped starts | p50 ms | p95 ms | p99 ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 180 s | 256 | 100.01 | 18,001 | 0.00% | 0 | 2.19 | 5.19 | 17.02 |
+| 250 | 30 s | 256 | 250.01 | 7,501 | 0.00% | 0 | 1.26 | 3.17 | 5.16 |
+| 500 | 30 s | 256 | 436.46 | 13,708 | 0.25% | 703 | 1.51 | 538.65 | 2174.95 |
+| 1,000 | 30 s | 256 | 973.10 | 29,208 | 0.00% | 793 | 1.42 | 235.64 | 521.96 |
+| 2,000 | 30 s | 500 | 1,999.89 | 60,002 | 0.00% | 0 | 1.17 | 28.78 | 71.98 |
+
+![Observed throughput, dropped starts and percentile latency at five rates](benchmarks/throughput.png)
+
+**Latency investigation.** In matched 30-second probes, a 20-connection JDBC pool cut p95 from 456.26 to 76.61 ms at 250 req/s and from 1,079.11 to 516.60 ms at 2,000 req/s. Peak sampled connection waiters fell from 54 to zero at 250 req/s. At 2,000 req/s, 180 requests still waited for a connection at one sample and k6 missed 8,346 starts. The benchmark now uses 20 connections. [Probe methodology and data](benchmarks/README.md#latency-spike-investigation)
+
+![Focused comparison of p95 latency and peak JDBC connection waiters](benchmarks/latency-investigation.png)
+
+![Gateway and PostgreSQL CPU and memory during the workload](benchmarks/resources.png)
+
+In the highest-rate probe the gateway peaked at 1.39 sampled CPU cores and 353.4 MiB. PostgreSQL peaked at 1.19 cores and 467.3 MiB. Container memory includes file cache. Committed rows accumulated across the stages. See the [signed-delivery benchmark](benchmarks/README.md#signed-delivery-burst) for outbound HTTPS timings.
+
+[Reproduce the run](benchmarks/README.md#sustained-ingest-and-enqueue) · [Raw measurements](benchmarks/sustained.json)
 
 ## PostgreSQL backup and restore
 
@@ -280,10 +270,19 @@ Run the CLI tests with `python -m unittest discover -s cli -v`. Run the gateway 
 
 ## Demo walkthrough
 
-1. Connect the dashboard with a tenant API key and register a test receiver you control.
-2. Send one event twice with the same idempotency key. Confirm both responses return the same event ID and the dashboard shows one delivery per endpoint.
-3. Have the receiver return `503` once, then `204`. Show the retry due time and both status codes in the attempt history.
-4. Replay the succeeded delivery. Show the new delivery ID and its link to the original.
-5. Start the CLI and a local receiver, send a fresh event, then show that the local receiver gets the original JSON.
+| Time | Scenario |
+| --- | --- |
+| 0:00 | Architecture, tenant isolation, and the durable queue |
+| 0:07 | Dashboard capture showing a duplicate ingest, a 503 retry, a 204, and manual replay |
+| 0:29 | WebSocket event forwarded by the Python CLI to localhost |
+| 0:38 | Prometheus and Grafana |
+| 0:47 | k6 throughput, latency, and dropped starts |
+| 0:58 | One-worker and four-worker queue drain |
+| 1:08 | Forced JVM kill, lease expiry, and duplicate delivery |
+| 1:18 | PostgreSQL backup and verified restore |
+| 1:25 | Fresh Compose stack and delivery of recovered jobs |
+| 1:37 | Local startup and reproduction commands |
 
-The [recording](docs/demo.mp4) covers steps 2–4. Use the [CLI tests](cli/test_webhook_forward.py) to exercise local forwarding independently.
+## Scope
+
+The local portfolio build includes the gateway, developer CLI, monitoring, verified backups, and reproducible recovery and performance drills. The public repository documents these results. Cloud deployment, public HTTPS ingress, and production egress controls are tracked in the [design notes](DESIGN.md).
